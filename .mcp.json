@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "playwright-ca-p-tcha": {
+      "command": "npx",
+      "args": ["@playwright/mcp@latest", "--cdp-endpoint=http://localhost:9334"]
+    }
+  }
+}

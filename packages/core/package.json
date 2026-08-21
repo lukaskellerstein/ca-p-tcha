@@ -1,0 +1,18 @@
+{
+  "name": "@pie/core",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "PIE analyser, generative engine, page recorder and plot maths. Isomorphic: safe to bundle for the browser.",
+  "exports": {
+    ".": "./src/index.ts",
+    "./kinematics": "./src/kinematics/index.ts",
+    "./engine": "./src/engine/index.ts",
+    "./capture": "./src/capture/index.ts",
+    "./plot": "./src/plot/index.ts",
+    "./theme.css": "./src/theme.css"
+  },
+  "sideEffects": [
+    "*.css"
+  ]
+}

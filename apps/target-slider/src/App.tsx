@@ -1,0 +1,192 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  evaluate,
+  IDLE_STATE,
+  REJECT_AT,
+  type DetectorSample,
+  type DetectorState,
+} from './detector.js';
+
+const HANDLE_INSET = 4;
+
+/**
+ * The slider challenge.
+ *
+ * The React state is the UI; `window.__pie_target` is the contract with
+ * `LocalSliderAdapter` in @pie/lab. The adapter is deliberately unaware that
+ * this is React at all — it asks for a verdict, a score and a reset, and that
+ * is the whole surface.
+ */
+export function App(): JSX.Element {
+  const trackRef = useRef<HTMLDivElement>(null);
+  const handleRef = useRef<HTMLDivElement>(null);
+  const eventsRef = useRef<DetectorSample[]>([]);
+  const draggingRef = useRef(false);
+  const grabDxRef = useRef(0);
+
+  const [left, setLeft] = useState(HANDLE_INSET);
+  const [state, setState] = useState<DetectorState>(IDLE_STATE);
+
+  const maxX = useCallback(() => {
+    const track = trackRef.current;
+    const handle = handleRef.current;
+    if (!track || !handle) return 0;
+    return track.clientWidth - handle.offsetWidth - HANDLE_INSET;
+  }, []);
+
+  const reset = useCallback(() => {
+    eventsRef.current = [];
+    draggingRef.current = false;
+    setLeft(HANDLE_INSET);
+    setState(IDLE_STATE);
+  }, []);
+
+  /**
+   * Coalesced events matter here as much as in the recorder: without them the
+   * detector sees a frame-aligned decimation and its interval statistics
+   * describe the compositor.
+   */
+  const record = useCallback((ev: PointerEvent | React.PointerEvent) => {
+    const native = 'nativeEvent' in ev ? (ev.nativeEvent as PointerEvent) : ev;
+    const list =
+      typeof native.getCoalescedEvents === 'function' ? native.getCoalescedEvents() : null;
+    if (list && list.length > 0) {
+      for (const c of list) eventsRef.current.push({ x: c.clientX, y: c.clientY, t: c.timeStamp });
+    } else {
+      eventsRef.current.push({ x: native.clientX, y: native.clientY, t: native.timeStamp });
+    }
+  }, []);
+
+  const onPointerDown = useCallback(
+    (ev: React.PointerEvent<HTMLDivElement>) => {
+      if (ev.button !== 0) return;
+      const handle = handleRef.current;
+      if (!handle) return;
+      draggingRef.current = true;
+      eventsRef.current = [];
+      grabDxRef.current = ev.clientX - handle.getBoundingClientRect().left;
+      handle.setPointerCapture?.(ev.pointerId);
+      record(ev);
+      setState(IDLE_STATE);
+    },
+    [record],
+  );
+
+  useEffect(() => {
+    const onMove = (ev: PointerEvent) => {
+      if (!draggingRef.current) return;
+      record(ev);
+      const track = trackRef.current;
+      if (!track) return;
+      const x = ev.clientX - track.getBoundingClientRect().left - grabDxRef.current;
+      setLeft(Math.max(HANDLE_INSET, Math.min(maxX(), x)));
+    };
+    const onUp = (ev: PointerEvent) => {
+      if (!draggingRef.current) return;
+      draggingRef.current = false;
+      record(ev);
+      const handle = handleRef.current;
+      const zone = 64;
+      const reached = !!handle && handle.offsetLeft >= maxX() - zone;
+      setState(evaluate(eventsRef.current, reached));
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+    return () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+    };
+  }, [record, maxX]);
+
+  // The adapter's contract. Kept in a ref-free effect so it always closes over
+  // the current state without the adapter having to know about React at all.
+  useEffect(() => {
+    window.__pie_target = {
+      getState: () => ({
+        verdict: state.verdict,
+        score: state.score,
+        features: state.features as unknown as Record<string, number> | null,
+        reached: state.reached,
+        solved: state.solved,
+      }),
+      reset,
+      ready: true,
+    };
+  }, [state, reset]);
+
+  return (
+    <main>
+      <h1>Slider challenge</h1>
+      <p className="sub">
+        Local target for the PIE red-team lab. This is the detector you own — small
+        and entirely readable, so the lab&rsquo;s findings are about behaviour rather
+        than about an opaque third-party model.
+      </p>
+
+      <div className="card">
+        <div ref={trackRef} id="track">
+          <div id="zone" />
+          <div
+            ref={handleRef}
+            id="handle"
+            style={{ left: `${left}px` }}
+            onPointerDown={onPointerDown}
+          >
+            &rsaquo;
+          </div>
+        </div>
+        <p style={{ margin: '16px 0 0' }}>
+          Verdict: <strong className={state.verdict}>{state.verdict}</strong>
+          &nbsp;&middot;&nbsp; bot score:{' '}
+          <span className="mono">{state.score === null ? '—' : state.score.toFixed(3)}</span>
+        </p>
+        <div className="row" style={{ marginTop: 12 }}>
+          <button onClick={reset}>Reset</button>
+        </div>
+      </div>
+
+      <div className="card">
+        <h2>Detector features</h2>
+        <table>
+          <thead>
+            <tr>
+              <th>feature</th>
+              <th className="num">value</th>
+              <th className="num">penalty</th>
+            </tr>
+          </thead>
+          <tbody>
+            {state.rules.length === 0 ? (
+              <tr>
+                <td colSpan={3} className="note">
+                  drag the handle into the green zone
+                </td>
+              </tr>
+            ) : (
+              state.rules.map((r) => (
+                <tr key={r.name}>
+                  <td>
+                    {r.name}
+                    <br />
+                    <span className="note">{r.explain}</span>
+                  </td>
+                  <td className="num">{r.value.toFixed(4)}</td>
+                  <td className={`num${r.penalty > 0.01 ? ' bad' : ''}`}>
+                    {r.penalty > 0.01 ? `+${(r.weight * r.penalty).toFixed(2)}` : '0'}
+                  </td>
+                </tr>
+              ))
+            )}
+          </tbody>
+        </table>
+        <p className="note" style={{ marginTop: 14 }}>
+          Score is a weighted mean of per-feature penalties, in [0, 1]. A gesture
+          scoring at or above <code>{REJECT_AT}</code> is rejected. Every feature is
+          computed from the pointer events this page observed — nothing else.
+        </p>
+      </div>
+    </main>
+  );
+}

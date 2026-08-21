@@ -1,0 +1,15 @@
+node_modules/
+dist/
+*.log
+
+# §0: captured human motion is biometric data. Raw traces never leave the machine
+# they were captured on; only fitted profiles are committed.
+data/raw/
+
+# Generated lab output.
+#
+# LEADING SLASH IS LOAD-BEARING. An unanchored `lab/` matches a directory named
+# "lab" at ANY depth, which silently swallowed the whole `packages/lab` package —
+# present on disk, invisible to git, and it would have disappeared at the first
+# commit. Anchored patterns only.
+/reports/

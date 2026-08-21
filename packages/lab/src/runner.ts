@@ -1,0 +1,334 @@
+/**
+ * Phase 4 — Trial runner and closed-loop delivery verification (PIE §8.2, §8.4).
+ *
+ * THE PART MOST IMPLEMENTATIONS GET WRONG. The manifest specifies timestamps,
+ * but you do not control when the browser stamps the event:
+ *
+ *   - page.mouse.move interpolates unless you pass steps: 1
+ *   - every move is a CDP round trip with its own latency
+ *   - the page reads event.timeStamp from the *browser's* clock at dispatch
+ *   - rapid moves may be coalesced before the page's listener runs
+ *
+ * So the lab never assumes the gesture it sent is the gesture that arrived. It
+ * injects the Phase 2 recorder, executes, reads back what the page actually
+ * saw, and analyses that with the Phase 1 analyser. If peak velocity drifts more
+ * than 10% between intended and delivered, the experiment is measuring
+ * Playwright rather than the detector.
+ *
+ * Nothing here knows what a challenge is made of. It executes whatever plan the
+ * adapter returns, one gesture at a time, and verifies each one.
+ */
+
+import { analyze, recorderSource, trimToMovement } from '@pie/core';
+import type { CalibratedProfile, GestureKind, Manifest, Point, RawTrace, Sample } from '@pie/core';
+import type { Browser, Page } from 'playwright';
+import { PIEDriver, type ProfileSet } from './driver.js';
+import { linearConstantVelocity } from './baselines.js';
+import type { GestureStep, TargetAdapter, Verdict } from './adapter.js';
+
+/** §8.5 tolerances. */
+export const DELIVERY_TOLERANCE = { peakVelocity: 0.1, duration: 0.05 } as const;
+
+export type DeliveryStats = {
+  duration_ms: number;
+  peak_velocity_px_s: number;
+  path_length_px: number;
+  path_efficiency: number;
+  sample_count: number;
+};
+
+export type DeliveryFidelity = {
+  /** Which gesture in the plan this is, and what the adapter called it. */
+  step: number;
+  label: string;
+  kind: GestureKind;
+  intended: DeliveryStats;
+  delivered: DeliveryStats;
+  peak_velocity_rel_error: number;
+  duration_rel_error: number;
+  /** Fraction of intended samples the page actually saw. */
+  sample_retention: number;
+  within_tolerance: boolean;
+};
+
+export type TrialResult = {
+  index: number;
+  target: string;
+  seed: string;
+  kind: 'pie' | 'negative-control';
+  verdict: Verdict;
+  score: number | null;
+  detector_features: Record<string, number> | null;
+  /** One entry per gesture in the plan. */
+  delivery: DeliveryFidelity[];
+  /** The gestures that were sent, in plan order. */
+  intended: Sample[][];
+  delivered: Sample[][];
+  error?: string;
+};
+
+function statsOf(samples: readonly Sample[]): DeliveryStats {
+  const k = analyze(samples);
+  return {
+    duration_ms: k.scalars.duration_ms,
+    peak_velocity_px_s: k.scalars.peak_velocity_px_s,
+    path_length_px: k.scalars.path_length_px,
+    path_efficiency: k.scalars.path_efficiency,
+    sample_count: k.scalars.raw_sample_count,
+  };
+}
+
+export function compareDelivery(
+  intended: readonly Sample[],
+  delivered: readonly Sample[],
+  meta: { step: number; label: string; kind: GestureKind },
+): DeliveryFidelity | null {
+  if (delivered.length < 8 || intended.length < 8) return null;
+  const i = statsOf(intended);
+  const d = statsOf(trimToMovement(delivered));
+  const pvErr =
+    Math.abs(d.peak_velocity_px_s - i.peak_velocity_px_s) / Math.max(1e-9, i.peak_velocity_px_s);
+  const durErr = Math.abs(d.duration_ms - i.duration_ms) / Math.max(1e-9, i.duration_ms);
+  return {
+    ...meta,
+    intended: i,
+    delivered: d,
+    peak_velocity_rel_error: pvErr,
+    duration_rel_error: durErr,
+    sample_retention: d.sample_count / i.sample_count,
+    within_tolerance:
+      pvErr <= DELIVERY_TOLERANCE.peakVelocity && durErr <= DELIVERY_TOLERANCE.duration,
+  };
+}
+
+export type RunOptions = {
+  trials?: number;
+  /** Master seed for the driver's stream. */
+  seed?: string;
+  cdp?: boolean;
+  /**
+   * Replace the generator with a straight constant-velocity path (§8.5).
+   *
+   * It travels the SAME plan through the SAME driver — only the path generation
+   * differs — so the comparison isolates the motion rather than the route.
+   */
+  negativeControl?: boolean;
+  onTrial?: (r: TrialResult) => void;
+};
+
+/** Install the Phase 2 recorder into every document in this context. */
+export async function installRecorder(page: Page): Promise<void> {
+  await page.addInitScript({ content: recorderSource() });
+}
+
+/**
+ * Fail loudly if the recorder is not there.
+ *
+ * Without this the whole delivery check degrades to nothing on every trial and
+ * the run still produces a confident-looking report — which is precisely the
+ * "measuring Playwright, not your detector" failure §8.2 is about, except worse,
+ * because it measures nothing at all.
+ */
+export async function assertRecorderInstalled(page: Page): Promise<void> {
+  const ok = await page.evaluate(() => typeof window.__pie_recorder?.start === 'function');
+  if (!ok) {
+    throw new Error(
+      'PIE recorder is not installed in the page. The delivery check (§8.2) cannot run, ' +
+        'so no trial result from this run would be trustworthy.',
+    );
+  }
+}
+
+async function startRecording(page: Page, gesture: GestureKind): Promise<void> {
+  await page.evaluate((g) => window.__pie_recorder?.start({ gesture: g }), gesture);
+}
+
+async function stopRecording(page: Page): Promise<Sample[]> {
+  const trace = await page.evaluate(
+    () => (window.__pie_recorder?.stop() as RawTrace | undefined) ?? null,
+  );
+  return trace?.samples ?? [];
+}
+
+/** The gesture kind a plan step exercises. */
+function kindOf(step: GestureStep): GestureKind {
+  return step.kind === 'drag' ? 'drag' : step.kind === 'click' ? 'click' : 'move';
+}
+
+/**
+ * Run one adapter plan, verifying delivery for each gesture.
+ *
+ * Exported so a target can be exercised without the whole trial harness.
+ */
+export async function executePlan(
+  page: Page,
+  driver: PIEDriver,
+  plan: readonly GestureStep[],
+): Promise<{ delivery: DeliveryFidelity[]; intended: Sample[][]; delivered: Sample[][] }> {
+  const delivery: DeliveryFidelity[] = [];
+  const intended: Sample[][] = [];
+  const delivered: Sample[][] = [];
+
+  for (const [i, step] of plan.entries()) {
+    const kind = kindOf(step);
+    const label = step.label ?? `${step.kind} ${i}`;
+    let seen: Sample[] = [];
+
+    const hooks = {
+      beforeGesture: () => startRecording(page, kind),
+      afterGesture: async () => {
+        seen = await stopRecording(page);
+      },
+    };
+
+    let manifest: Manifest;
+    switch (step.kind) {
+      case 'drag': {
+        // The adapter may hand over a box so the grab point is randomised
+        // inside the element rather than always being its exact centre (§10).
+        const grab = step.grabBox ? driver.pointInBox(step.grabBox) : step.grab;
+        manifest = await driver.dragFrom(page, grab, step.to, hooks);
+        break;
+      }
+      case 'click': {
+        const at = step.hitBox ? driver.pointInBox(step.hitBox) : step.at;
+        manifest = await driver.clickAt(page, at, hooks);
+        break;
+      }
+      case 'move': {
+        const to = step.toBox ? driver.pointInBox(step.toBox) : step.to;
+        await hooks.beforeGesture();
+        manifest = await driver.moveTo(page, to);
+        await hooks.afterGesture();
+        break;
+      }
+    }
+
+    intended.push(manifest.samples);
+    delivered.push(seen);
+    const f = compareDelivery(manifest.samples, seen, { step: i, label, kind });
+    if (f) delivery.push(f);
+  }
+
+  return { delivery, intended, delivered };
+}
+
+/**
+ * §8.4: for each trial — fresh context, generate, execute, verify delivery,
+ * read verdict and score.
+ */
+export async function runTrials(
+  browser: Browser,
+  adapter: TargetAdapter,
+  profiles: CalibratedProfile | ProfileSet,
+  opts: RunOptions = {},
+): Promise<TrialResult[]> {
+  const trials = opts.trials ?? 30;
+  const results: TrialResult[] = [];
+
+  for (let i = 0; i < trials; i++) {
+    // A fresh context per trial: no cookies, no storage, no state carried from
+    // the last attempt into the detector's view of this one.
+    const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    const page = await context.newPage();
+    const result: TrialResult = {
+      index: i,
+      target: adapter.name,
+      seed: '',
+      kind: opts.negativeControl ? 'negative-control' : 'pie',
+      verdict: 'undetermined',
+      score: null,
+      detector_features: null,
+      delivery: [],
+      intended: [],
+      delivered: [],
+    };
+
+    try {
+      await installRecorder(page);
+      await adapter.mount(page);
+      await assertRecorderInstalled(page);
+
+      const seed = opts.seed
+        ? `${opts.seed.slice(0, 24)}${i.toString(16).padStart(8, '0')}`
+        : undefined;
+      const driver = new PIEDriver(profiles, {
+        seed,
+        cdp: opts.cdp,
+        naive: opts.negativeControl,
+      });
+      result.seed = seed ?? '';
+
+      if (opts.negativeControl) {
+        // Same plan, same driver, same everything except how a machine would
+        // actually do it: straight constant-velocity paths, exact centres,
+        // fixed delays. The plan is identical, so the comparison isolates the
+        // behaviour rather than the route.
+        driver.makeGesture = (from: Point, to: Point, s: string) =>
+          linearConstantVelocity(from, to, s);
+      }
+
+      const plan = await adapter.plan(page);
+      if (plan.length === 0) throw new Error(`${adapter.name}: plan is empty`);
+
+      const run = await executePlan(page, driver, plan);
+      result.delivery = run.delivery;
+      result.intended = run.intended;
+      result.delivered = run.delivered;
+
+      // Give the page a moment to run its own pointerup handler.
+      await page.waitForTimeout(120);
+
+      result.verdict = await adapter.readVerdict(page);
+      result.score = adapter.readScore ? await adapter.readScore(page) : null;
+      result.detector_features = adapter.readFeatures ? await adapter.readFeatures(page) : null;
+    } catch (err) {
+      result.error = err instanceof Error ? err.message : String(err);
+    } finally {
+      await context.close();
+    }
+
+    results.push(result);
+    opts.onTrial?.(result);
+  }
+
+  return results;
+}
+
+export type TrialSummary = {
+  target: string;
+  total: number;
+  pass: number;
+  fail: number;
+  undetermined: number;
+  errors: number;
+  scores: number[];
+  /** Delivery is per gesture, so these count gestures, not trials. */
+  deliveryWithinTolerance: number;
+  deliveryChecked: number;
+  medianPeakVelocityError: number;
+  medianDurationError: number;
+  gesturesPerTrial: number;
+};
+
+export function summarize(results: readonly TrialResult[]): TrialSummary {
+  const all = results.flatMap((r) => r.delivery);
+  const pv = all.map((d) => d.peak_velocity_rel_error).sort((a, b) => a - b);
+  const du = all.map((d) => d.duration_rel_error).sort((a, b) => a - b);
+  const mid = (xs: number[]) => (xs.length ? xs[Math.floor(xs.length / 2)] : NaN);
+
+  return {
+    target: results[0]?.target ?? 'unknown',
+    total: results.length,
+    pass: results.filter((r) => r.verdict === 'pass').length,
+    fail: results.filter((r) => r.verdict === 'fail').length,
+    undetermined: results.filter((r) => r.verdict === 'undetermined').length,
+    errors: results.filter((r) => r.error).length,
+    scores: results.map((r) => r.score).filter((s): s is number => s !== null),
+    deliveryWithinTolerance: all.filter((d) => d.within_tolerance).length,
+    deliveryChecked: all.length,
+    medianPeakVelocityError: mid(pv),
+    medianDurationError: mid(du),
+    gesturesPerTrial: results.length ? all.length / results.length : 0,
+  };
+}

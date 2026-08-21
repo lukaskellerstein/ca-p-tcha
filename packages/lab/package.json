@@ -1,0 +1,16 @@
+{
+  "name": "@pie/lab",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "PIE red-team lab: profile fitting, target adapter, trial runner, discriminator, report and browser driver. Node only.",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@pie/core": "*",
+    "ajv": "^8.17.1",
+    "ajv-formats": "^3.0.1",
+    "playwright": "^1.49.0"
+  }
+}

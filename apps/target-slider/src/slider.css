@@ -1,0 +1,41 @@
+/* Slider-specific chrome. Shared tokens come from @pie/core/theme.css. */
+#track {
+  position: relative;
+  height: 52px;
+  background: linear-gradient(90deg, rgba(45, 91, 215, 0.1), transparent);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  touch-action: none;
+  user-select: none;
+  overflow: hidden;
+}
+#zone {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 64px;
+  border-left: 2px dashed var(--line);
+  background: rgba(26, 127, 75, 0.12);
+}
+#handle {
+  position: absolute;
+  top: 4px;
+  width: 44px;
+  height: 44px;
+  border-radius: 6px;
+  background: var(--accent);
+  cursor: grab;
+  touch-action: none;
+  display: grid;
+  place-items: center;
+  color: #fff;
+  font-weight: 600;
+}
+#handle:active {
+  cursor: grabbing;
+}
+.pass { color: var(--ok); }
+.fail { color: var(--bad); }
+.undetermined { color: var(--muted); }
+.mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }

@@ -1,0 +1,13 @@
+{
+  "name": "target-tiles",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "A click-the-tiles challenge: a second target shape, to keep the harness honest.",
+  "scripts": {
+    "dev": "vite --port 3004",
+    "build": "vite build",
+    "preview": "vite preview --port 3004"
+  },
+  "dependencies": { "@pie/core": "*", "react": "^18.3.1", "react-dom": "^18.3.1" }
+}
