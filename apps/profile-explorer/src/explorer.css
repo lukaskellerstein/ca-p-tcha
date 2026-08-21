@@ -1,0 +1,35 @@
+.mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+.sliders label {
+  display: grid;
+  grid-template-columns: 7.5rem 1fr 4rem;
+  gap: 10px;
+  align-items: center;
+  font-size: 13px;
+  margin-bottom: 8px;
+}
+.sliders input[type='range'] { width: 100%; }
+.sliders .val { font-family: var(--mono); text-align: right; font-variant-numeric: tabular-nums; }
+.resid { display: block; height: 7px; border-radius: 4px; background: var(--synth); opacity: 0.8; }
+.resid.ok { background: var(--ok); }
+.residcell { width: 40%; }
+/* Spans are inline by default, so height and width are ignored on them —
+   the bars render as invisible slivers until these are block-level. */
+.residbar {
+  display: block;
+  background: var(--grid);
+  border-radius: 4px;
+  position: relative;
+  height: 7px;
+  width: 100%;
+}
+.residbar .mid {
+  display: block;
+  position: absolute;
+  left: 50%;
+  top: -2px;
+  bottom: -2px;
+  width: 1px;
+  background: var(--muted);
+  opacity: 0.5;
+}
+.residbar .fill { display: block; position: absolute; top: 0; height: 7px; border-radius: 4px; }

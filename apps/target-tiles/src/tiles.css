@@ -1,0 +1,33 @@
+.grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+  /* Bounded so a 3x3 grid of square tiles fits a laptop viewport without
+     scrolling. Unbounded, the tiles grew to 266 px and the bottom row fell
+     below the fold — clicks on it were never delivered and every trial
+     resolved "undetermined". */
+  max-width: 420px;
+  touch-action: none;
+  user-select: none;
+}
+.tile {
+  aspect-ratio: 1;
+  font-size: 24px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  display: grid;
+  place-items: center;
+  font-size: 28px;
+  cursor: pointer;
+  transition: border-color 0.12s, background 0.12s;
+}
+.tile.wanted { border-style: dashed; }
+.tile.picked {
+  border-color: var(--accent);
+  background: rgba(45, 91, 215, 0.12);
+}
+.mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+.pass { color: var(--ok); }
+.fail { color: var(--bad); }
+.undetermined { color: var(--muted); }

@@ -1,0 +1,13 @@
+{
+  "name": "profile-explorer",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Load a fitted profile, generate gestures live and watch the round-trip residuals move.",
+  "scripts": {
+    "dev": "vite --port 3003",
+    "build": "vite build",
+    "preview": "vite preview --port 3003"
+  },
+  "dependencies": { "@pie/core": "*", "react": "^18.3.1", "react-dom": "^18.3.1" }
+}

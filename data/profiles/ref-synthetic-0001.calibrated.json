@@ -152,7 +152,7 @@
     "kappa_corr": 1.379104044073668
   },
   "loss": 0.082304,
-  "calibrated_at": "2026-08-21T09:46:10.752Z",
+  "calibrated_at": "2026-08-21T10:14:42.118Z",
   "generator_version": "2.0.0",
   "calibration_residuals": {
     "duration_ms.mu": 0.123554,

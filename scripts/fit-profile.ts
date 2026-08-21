@@ -11,9 +11,9 @@
 
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { fitProfileWithReport } from '../src/capture/fit.js';
-import { assertValidProfile } from '../src/capture/schema.js';
-import type { RawTrace } from '../src/types.js';
+import { fitProfileWithReport } from '@pie/lab';
+import { assertValidProfile } from '@pie/lab';
+import type { RawTrace } from '@pie/core';
 
 const root = resolve(import.meta.dirname, '..');
 const rawDir = resolve(root, 'data/raw');

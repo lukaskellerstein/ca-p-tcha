@@ -10,9 +10,9 @@
 
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { calibrate, computeLoss, fitTargets, measureBatch } from '../src/core/calibrate.js';
-import { assertValidProfile } from '../src/capture/schema.js';
-import type { KinematicProfile } from '../src/types.js';
+import { calibrate, computeLoss, fitTargets, measureBatch } from '@pie/core';
+import { assertValidProfile } from '@pie/lab';
+import type { KinematicProfile } from '@pie/core';
 
 const CALIBRATION_M = Number(process.env.PIE_CALIBRATION_M ?? 400);
 

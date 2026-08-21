@@ -15,10 +15,10 @@
 
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { calibrate } from '../src/core/calibrate.js';
-import { fitProfileWithReport } from '../src/capture/fit.js';
-import { assertValidProfile } from '../src/capture/schema.js';
-import { synthesizeHumanTraces } from '../src/capture/synthetic-human.js';
+import { calibrate } from '@pie/core';
+import { fitProfileWithReport } from '@pie/lab';
+import { assertValidProfile } from '@pie/lab';
+import { synthesizeHumanTraces } from '@pie/core';
 
 const TRACE_COUNT = 60;
 const SEED_PREFIX = 'pie-reference-v1';

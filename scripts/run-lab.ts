@@ -5,6 +5,7 @@
  *   npm run lab
  *
  * Environment:
+ *   PIE_TARGET       which registered adapter to run: slider | tiles  (default slider)
  *   PIE_TARGET_URL   default http://localhost:3000  (§0: localhost by default)
  *   PIE_TRIALS       default 30
  *   PIE_HEADLESS     "0" to watch it run
@@ -14,19 +15,21 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { chromium } from 'playwright';
-import { loadConfig } from '../src/config.js';
-import { LocalSliderAdapter } from '../src/lab/adapter.js';
-import { runTrials, summarize } from '../src/lab/runner.js';
-import { featureVector, runDiscriminator } from '../src/lab/discriminator.js';
-import { renderReport } from '../src/lab/report.js';
-import { linearConstantVelocity } from '../src/lab/baselines.js';
-import { generateManifest } from '../src/core/generate.js';
-import { seedFrom } from '../src/core/prng.js';
-import { analyze, trimToMovement } from '../src/kinematics/features.js';
-import { synthesizeHumanTraces } from '../src/capture/synthetic-human.js';
-import type { CalibratedProfile, RawTrace } from '../src/types.js';
+import { loadConfig } from '@pie/lab';
+import { createAdapter } from '@pie/lab';
+import { runTrials, summarize } from '@pie/lab';
+import { featureVector, runDiscriminator } from '@pie/lab';
+import { renderReport } from '@pie/lab';
+import { linearConstantVelocity } from '@pie/lab';
+import { generateManifest } from '@pie/core';
+import { seedFrom } from '@pie/core';
+import { analyze, trimToMovement } from '@pie/core';
+import { synthesizeHumanTraces } from '@pie/core';
+import type { CalibratedProfile, RawTrace } from '@pie/core';
 
 const config = loadConfig();
+const adapter = createAdapter(config.target, { baseUrl: config.targetUrl });
+const adapterGestures = [...adapter.gestures];
 const root = resolve(import.meta.dirname, '..');
 const profilePath = resolve(root, 'data/profiles/ref-synthetic-0001.calibrated.json');
 const profile: CalibratedProfile = JSON.parse(readFileSync(profilePath, 'utf8'));
@@ -41,11 +44,24 @@ const profile: CalibratedProfile = JSON.parse(readFileSync(profilePath, 'utf8'))
 const HELD_OUT_HUMAN = 240;
 const humanTraces: RawTrace[] = synthesizeHumanTraces(HELD_OUT_HUMAN, 'heldout-human');
 
-console.log(`Target      ${config.targetUrl}`);
+console.log(`Target      ${config.target} @ ${config.targetUrl}`);
 console.log(`Profile     ${profile.metadata.profile_id} (${profile.metadata.source})`);
 console.log(`Trials      ${config.trials}${config.cdp ? ' (CDP dispatch)' : ''}`);
 
 const notes: string[] = [];
+
+// A target declares which gesture kinds it exercises; only a profile fitted for
+// each is a real imitation of it. There is one drag profile in this repo, so a
+// click-driven target runs on a documented fallback rather than silently.
+const missing = adapterGestures.filter((g) => g !== profile.metadata.gesture);
+if (missing.length > 0) {
+  notes.push(
+    `Target "${config.target}" exercises ${adapterGestures.join(', ')}, but the only calibrated ` +
+      `profile is for "${profile.metadata.gesture}". The ${missing.join(', ')} gestures were driven ` +
+      'by that profile as a fallback — capture and fit one per gesture kind before reading these ' +
+      'numbers as an imitation of those gestures.',
+  );
+}
 if (profile.metadata.source === 'synthetic-fixture') {
   notes.push(
     'Profile provenance is synthetic-fixture: the "human" traces are the sigma-lognormal ' +
@@ -98,7 +114,6 @@ for (const f of discriminator.importances.slice(0, 5)) {
 // ---------------------------------------------------------------------------
 console.log('\nRunning live trials...');
 const browser = await chromium.launch({ headless: config.headless });
-const adapter = new LocalSliderAdapter({ baseUrl: config.targetUrl });
 
 let trials, control;
 try {
@@ -110,7 +125,7 @@ try {
       process.stdout.write(
         `  trial ${String(r.index).padStart(3)}  ${r.verdict.padEnd(13)}` +
           `score ${r.score === null ? '   —' : r.score.toFixed(3)}  ` +
-          `delivery ${r.delivery ? (r.delivery.within_tolerance ? 'ok ' : 'OUT') : '  ?'}` +
+          `delivery ${r.delivery.length === 0 ? '  ?' : r.delivery.every((d) => d.within_tolerance) ? 'ok ' : 'OUT'}` +
           `${r.error ? `  ERROR ${r.error}` : ''}\n`,
       ),
   });

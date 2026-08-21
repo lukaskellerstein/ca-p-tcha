@@ -7,4 +7,9 @@ dist/
 data/raw/
 
 # Generated lab output.
-lab/
+#
+# LEADING SLASH IS LOAD-BEARING. An unanchored `lab/` matches a directory named
+# "lab" at ANY depth, which silently swallowed the whole `packages/lab` package —
+# present on disk, invisible to git, and it would have disappeared at the first
+# commit. Anchored patterns only.
+/reports/

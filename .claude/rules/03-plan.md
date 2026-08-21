@@ -12,3 +12,7 @@ For non-trivial tasks:
 2. Present the plan to the user for approval
 3. Iterate with the user if they have feedback
 4. Only proceed to implementation after the plan is approved
+
+If the plan produces or changes a measurement, the next step is
+[`04-experiment.md`](04-experiment.md), not implementation — the plan says what
+you will build, the experiment design says what would count as it working.
