@@ -13,3 +13,16 @@ data/raw/
 # present on disk, invisible to git, and it would have disappeared at the first
 # commit. Anchored patterns only.
 /reports/
+
+# Secrets and per-project runtime config — never committed (rules/12-security.md).
+# The committed template is py/.env.example.
+.env
+.envrc
+*.key
+
+# Python (py/ — Experiment 02 agent). uv.lock IS committed; the venv is not.
+.venv/
+__pycache__/
+*.pyc
+
+.playwright-mcp

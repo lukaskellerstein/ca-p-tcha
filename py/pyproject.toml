@@ -1,0 +1,24 @@
+[project]
+name = "ca-p-tcha-agent"
+version = "0.1.0"
+description = "Experiment 02 — the agent perception & decision layer. deepagents + Playwright MCP + PIE MCP, driven by a local model via the LiteLLM gateway."
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "deepagents>=0.6.12",
+    "langchain[openai]>=1.3.11",
+    "langchain-mcp-adapters>=0.1.12",
+    "mcp>=1.9.0",
+    "python-dotenv>=1.1.0",
+    "playwright>=1.62.0",
+    "httpx>=0.28.1",
+]
+
+[dependency-groups]
+dev = ["pytest>=8.3"]
+
+[tool.pytest.ini_options]
+# The modules under test sit at py/, not in a package, and the tests import them
+# by name — the same way run_experiment.py does.
+pythonpath = ["."]
+testpaths = ["tests"]

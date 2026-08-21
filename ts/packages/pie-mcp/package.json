@@ -1,0 +1,17 @@
+{
+  "name": "@pie/mcp",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "PIE MCP server: exposes pie_click / pie_drag / pie_move as MCP tools that deliver human-like pointer motion via @pie/lab's PIEDriver, plus orchestrator-only read_verdict / read_score. Node only — mirrors the action half of Playwright MCP.",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.12.0",
+    "@pie/core": "*",
+    "@pie/lab": "*",
+    "playwright": "^1.49.0",
+    "zod": "^3.23.8"
+  }
+}
