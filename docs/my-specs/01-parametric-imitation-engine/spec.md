@@ -417,7 +417,7 @@ interface TargetAdapter {
 }
 ```
 
-Ship exactly one adapter: `LocalSliderAdapter`, pointed at a config-supplied URL defaulting to `http://localhost:3000`.
+Ship exactly one adapter: `LocalSliderAdapter`, pointed at a config-supplied URL defaulting to `http://localhost:4700`.
 
 ### 8.2 Closed-loop delivery verification
 

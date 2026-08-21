@@ -101,6 +101,8 @@
     ]
   },
   "enabledPlugins": {
-    "dev-tools-plugin@claude-my-marketplace": true
+    "dev-tools-plugin@claude-my-marketplace": true,
+    "lsp-typescript-plugin@claude-my-marketplace": true,
+    "lsp-python-plugin@claude-my-marketplace": true
   }
 }

@@ -96,8 +96,8 @@ These actions are pre-approved. Run them yourself when the situation calls for i
 - Reading any tracked file, and anything under `docs/`
 - `ls`, `find`, `rg` / `grep` inside `~/Projects/Github/lukaskellerstein/ca-p-tcha`
 - Running this repo's own test suite, its generator scripts and its lab
-  **against local targets** — `npm run check`, `npm run test:e2e`, `npm run lab`,
-  `npm run bootstrap`
+  **against local targets** — from `ts/` (the workspace root): `cd ts &&
+  npm run check`, `npm run test:e2e`, `npm run lab`, `npm run bootstrap`
 
 This machine's own `nvim-tools` and `lukas-ps` are pre-approved too, and are
 documented once in [`rules/machine-tools.md`](rules/machine-tools.md) — do not

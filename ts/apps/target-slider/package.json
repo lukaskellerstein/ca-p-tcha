@@ -1,0 +1,13 @@
+{
+  "name": "target-slider",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "The local slider challenge the PIE lab shoots at, plus the detector you own.",
+  "scripts": {
+    "dev": "vite --port 4701 --strictPort",
+    "build": "vite build",
+    "preview": "vite preview --port 4701 --strictPort"
+  },
+  "dependencies": { "@pie/core": "*", "react": "^18.3.1", "react-dom": "^18.3.1" }
+}

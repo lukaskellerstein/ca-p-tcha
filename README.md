@@ -54,25 +54,65 @@ same thing as "human".
 
 ## Quick start
 
+The TypeScript workspace root is `ts/`, so npm commands run from there:
+
 ```bash
-npm install                # npm workspaces: links packages/* and apps/*
+cd ts                      # the npm-workspaces root
+npm install                # links packages/* and apps/*
 npx playwright install chromium
 
 npm run bootstrap          # synthesise stand-in traces -> fit -> calibrate
-npm run check              # typecheck + lint + 57 unit tests
-npm run serve              # builds the apps, serves them on http://localhost:3000
+npm run check              # typecheck + lint + unit tests
+npm run serve              # builds the apps, serves ALL FOUR on http://localhost:4700
 npm run lab                # run the lab -> reports/report.html
-npm run test:e2e           # 12 browser tests
+npm run test:e2e           # browser tests
 ```
 
-For hot-reload development of an app, use its own dev server instead:
+`npm run serve` binds **one port** and puts every app behind a path prefix on it,
+so the lab has a single origin to point at:
+
+```text
+http://localhost:4700/            index of the four apps
+http://localhost:4700/target/     slider challenge
+http://localhost:4700/tiles/      tile challenge
+http://localhost:4700/capture/    capture studio
+http://localhost:4700/explorer/   profile explorer
+```
+
+For hot-reload development of one app, run its own vite dev server instead. These
+are separate processes: nothing listens on 4701-4704 unless you start one, and
+they are an alternative to `npm run serve`, not a part of it.
 
 ```bash
-npm run dev:target         # :3001  the slider challenge
-npm run dev:capture        # :3002  the capture studio
-npm run dev:explorer       # :3003  the profile explorer
-npm run dev:tiles          # :3004  the tile challenge
+npm run dev:target         # :4701  the slider challenge
+npm run dev:capture        # :4702  the capture studio
+npm run dev:explorer       # :4703  the profile explorer
+npm run dev:tiles          # :4704  the tile challenge
 ```
+
+### Ports
+
+Everything this repo listens on lives in one block, `4700-4709`, rather than on
+3000 and 9334 — those are the ports every other tool on a dev machine wants too,
+and a collision here is an `EADDRINUSE` partway through a run rather than a
+build error you see once. The TypeScript defaults come from a single module,
+`ts/packages/lab/src/ports.ts`, exported as `@pie/lab/ports`.
+
+| Port | Bound by | What | Override |
+| --- | --- | --- | --- |
+| 4700 | `npm run serve` | the one origin all four apps share | `PIE_PORT` |
+| 4701-4704 | `npm run dev:*` only | one vite dev server per app, `--strictPort` | each app's `dev` script |
+| 4708 | `npm run browser` | spare, for a second CDP browser with a different viewport | `PIE_CDP_PORT` |
+| 4709 | `npm run browser` | the shared CDP endpoint | `PIE_CDP_PORT` |
+| 8500 | `uv run server.py` | OmniParser, vendored upstream and left on its own default | `PIE_OMNIPARSER_URL` |
+
+Only 4700 comes up with `npm run serve`. The rest are bound by the command in the
+second column and by nothing else, so an unreachable 4701 usually means no dev
+server is running rather than something being broken.
+
+The e2e suites pin nothing: they start `serve.ts` with `PIE_PORT=0` and read the
+bound port off its first log line, so they cannot collide with each other or
+with anything else.
 
 The lab runs against any registered target:
 
@@ -81,26 +121,77 @@ npm run lab                     # slider (default)
 PIE_TARGET=tiles npm run lab    # a sequence of clicks instead of one drag
 ```
 
+### Experiment 02 — the agent under test
+
+```bash
+npm run browser            # the shared CDP browser on :4709 both MCP servers attach to
+npm run exp02:smoke        # model-free pre-flight: the whole action path, no VLM
+npm run exp02:report       # aggregate run records -> reports/exp02/report.html
+
+cd ../py && uv run python run_experiment.py    # the trial loop itself
+cd ../py && uv run python record_run.py        # what can go in the ledger
+cd ../py && uv run pytest                      # the outcome-accounting tests
+```
+
+### The run ledger
+
+`reports/` is gitignored, so the artefact behind a figure does not survive a
+clean checkout. A run that a number will be cited from is lifted into
+`data/runs.db` — the committed ledger — with the rates and the provenance that
+make them defensible:
+
+```bash
+cd py
+uv run python record_run.py                                   # list candidates
+uv run python record_run.py <run_id> -m "why this one counts"  # record it
+sqlite3 -header -column ../data/runs.db "SELECT target, plan_source, arm, n, solved, flagged FROM runs"
+```
+
+Recording is deliberate. A campaign leaves pilots, timing probes and runs that
+failed for setup reasons; those stay in `reports/`, and the ledger holds what you
+decided was a measurement. Every write also regenerates `data/runs.csv`, because
+a binary database has no readable diff — commit both. The insert refuses a run
+missing its seed, profile, detector version or viewport, and refuses one recorded
+twice.
+
+`exp02:smoke` drives the same MCP tools the agent does, but takes its plan from
+the orchestrator-only `oracle_plan` instead of from a model. A trial with a model
+in it costs minutes; this costs seconds, and it separates "the agent decided
+wrong" from "the harness never delivered the gesture". Run it before spending GPU
+time.
+
+Some challenges need a bigger window than the default: the tile grid does not fit,
+and the adapter now says so instead of mis-clicking. Give it one, and the viewport
+is recorded with the run because layout is part of what the agent perceives:
+
+```bash
+PIE_CDP_PORT=4708 PIE_WINDOW=1280,900 npm run browser
+PIE_CDP_ENDPOINT=http://localhost:4708 PIE_TARGET=tiles npm run exp02:smoke
+```
+
 ## Repository structure
 
-An npm-workspaces monorepo: libraries in `packages/`, apps in `apps/`.
+A root split: `ts/` is the TypeScript instrument (an npm-workspaces monorepo, and
+its own workspace root), `py/` is the Experiment 02 agent under test.
 
 ```text
-packages/
-  core/        @pie/core  — ISOMORPHIC. Analyser, seeded PRNG, generative
-               engine, calibration, the injectable page recorder, plot maths.
-               No node:*, no Playwright, no ajv. This is what the apps bundle.
-  lab/         @pie/lab   — NODE ONLY. Profile fitting + JSON Schema, target
-               adapter, trial runner, naive baselines, discriminator, report
-               renderer, driver.
-apps/
-  target-slider/     a drag challenge, plus the detector you own
-  target-tiles/      a click-sequence challenge, and its own detector
-  capture-studio/    record real human drags and export them for fitting
-  profile-explorer/  load a profile, move theta, watch the residuals
-scripts/       CLIs: bootstrap, fit, calibrate, lab, serve
-data/profiles/ committed profiles      data/raw/ — gitignored biometric data
-reports/       gitignored lab output   docs/     — specs and thesis
+ts/                the TypeScript instrument — npm workspace root
+  package.json, eslint.config.js, biome.jsonc, tsconfig*, vitest*
+  packages/
+    core/          @pie/core — ISOMORPHIC. Analyser, seeded PRNG, generative
+                   engine, calibration, the injectable page recorder, plot maths.
+    lab/           @pie/lab  — NODE ONLY. Profile fitting + JSON Schema, target
+                   adapter, trial runner, baselines, discriminator, report, driver.
+    pie-mcp/       @pie/mcp  — the PIE MCP server (Experiment 02): human-motion
+                   action tools + straight-line negative control + read tools.
+  apps/            target-slider, target-tiles, capture-studio, profile-explorer
+  scripts/         CLIs: bootstrap, fit, calibrate, lab, serve, launch-browser,
+                   exp02-smoke, report-exp02
+py/                the Experiment 02 agent (uv): deepagents + Playwright MCP +
+                   @pie/mcp + OmniParser, driven by a local model via LiteLLM
+  omniparser/      vendored OmniParser v2 service (:8500), its own uv env
+data/profiles/     committed profiles      data/raw/ — gitignored biometric data
+reports/           gitignored output       docs/     — specs and thesis
 ```
 
 The two-package split is a real boundary, not folders. `@pie/core` must stay
@@ -111,7 +202,7 @@ challenge app importing one would make the target depend on the thing being
 measured.
 
 All four apps are served from **one origin** so `LocalSliderAdapter`'s default
-target stays `http://localhost:3000/target` — the lab does not know or care
+target stays `http://localhost:4700/target` — the lab does not know or care
 that the target is React.
 
 ## What a run produces
@@ -334,11 +425,13 @@ limitation found by a reviewer is not.
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `PIE_TARGET` | `slider` | Which registered adapter to run: `slider`, `tiles`. |
-| `PIE_TARGET_URL` | `http://localhost:3000` | Lab target. Warns if not localhost. |
+| `PIE_TARGET_URL` | `http://localhost:4700` | Lab target. Warns if not localhost. |
 | `PIE_TRIALS` | `30` | Trials per lab run. |
 | `PIE_CDP` | `1` | `0` to dispatch via `page.mouse` instead. |
 | `PIE_HEADLESS` | `1` | `0` to watch the browser. |
-| `PIE_PORT` | `3000` | Server port for `scripts/serve.ts`. |
+| `PIE_PORT` | `4700` | Server port for `scripts/serve.ts`. `0` binds a free one and prints it. |
+| `PIE_CDP_PORT` | `4709` | DevTools port for `scripts/launch-browser.ts`. |
+| `PIE_CDP_ENDPOINT` | `http://localhost:4709` | Browser the MCP servers attach to. |
 | `PIE_OUT_DIR` | `reports` | Where the lab writes its report and trial log. |
 
 ## Adding to the repo

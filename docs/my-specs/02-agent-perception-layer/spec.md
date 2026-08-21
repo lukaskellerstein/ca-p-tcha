@@ -104,7 +104,7 @@ flowchart LR
         D["Discriminator + feature ranking"]
     end
 
-    B["Chromium on :9334"]
+    B["Chromium on :4709"]
 
     A -->|"browser_snapshot / screenshot<br/>(PERCEIVE)"| MCP["Playwright MCP"]
     MCP --> B
@@ -115,7 +115,7 @@ flowchart LR
     D --> R
 ```
 
-**One browser, several CDP clients.** A Chromium instance runs with remote debugging on `:9334` (already assumed by `.mcp.json`). Three clients attach to it:
+**One browser, several CDP clients.** A Chromium instance runs with remote debugging on `:4709` (already assumed by `.mcp.json`). Three clients attach to it:
 
 1. **Playwright MCP** — the agent's *eyes*: `browser_navigate`, `browser_snapshot`, `browser_take_screenshot`, `browser_find`. Its *action* tools (`browser_click`, `browser_drag`) serve only as the *robotic delivery arm* (§5), a control rather than the measurement. `browser_evaluate` is deliberately withheld from the agent (§5.3): a raw JS eval could read the verdict.
 2. **The PIE MCP server** (`@pie/mcp`, Node) — a second MCP server the agent loads, mirroring only Playwright's *action* tools (§5). It owns its own CDP session and drives `PIEDriver` for *human-like motion*, and injects the Phase 2 recorder to read back delivery fidelity exactly as Experiment 01 does.
@@ -186,7 +186,7 @@ pie_move   {to:{x,y}}                          → { delivery_fidelity }
 
 - **Written in TypeScript, in a new package `@pie/mcp`** (`ts/packages/pie-mcp/`), because it depends on `PIEDriver` (`@pie/lab`) and `@pie/core`, and all motion code must stay on the TS side of the enforced boundary — the bit-identical kinematics rule, the `Math.random()` ban, the seeded `Rng`. It is Node-only, sits beside `@pie/lab` and imports it, and `eslint.config.js` is extended to cover it. This is the point you raised: the server that references PIE has to be the TypeScript one.
 - **It plugs into deepagents the same way Playwright MCP does** — through `MultiServerMCPClient`, launched by command over stdio. `.mcp.json` already runs a Node MCP server this way (`npx @playwright/mcp`), so `@pie/mcp` drops in with the identical mechanism (lesson `3_mcp/main.py`), and the model sees `pie_click` / `pie_drag` as typed tools with no hand-written wrapper to maintain.
-- **Each tool closes the loop.** It takes the decision (coordinates), owns a CDP session to the `:9334` browser, injects the Phase 2 recorder, executes the manifest through `PIEDriver`, reads back the `RawTrace`, and returns **delivery fidelity** in the tool result — the same closed-loop check Experiment 01's runner performs (`@pie/lab`, §8.2 of spec 01). Fidelity out of tolerance means the transport distorted the signal, and that trial is measuring the browser, not the detector.
+- **Each tool closes the loop.** It takes the decision (coordinates), owns a CDP session to the `:4709` browser, injects the Phase 2 recorder, executes the manifest through `PIEDriver`, reads back the `RawTrace`, and returns **delivery fidelity** in the tool result — the same closed-loop check Experiment 01's runner performs (`@pie/lab`, §8.2 of spec 01). Fidelity out of tolerance means the transport distorted the signal, and that trial is measuring the browser, not the detector.
 
 Two things the server deliberately keeps **out of the agent's hands**:
 
