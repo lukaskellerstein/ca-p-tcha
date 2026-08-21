@@ -1,0 +1,10 @@
+node_modules/
+dist/
+*.log
+
+# §0: captured human motion is biometric data. Raw traces never leave the machine
+# they were captured on; only fitted profiles are committed.
+data/raw/
+
+# Generated lab output.
+lab/

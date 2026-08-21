@@ -1,0 +1,168 @@
+{
+  "schema_version": "2.0",
+  "metadata": {
+    "profile_id": "ref-synthetic-0001",
+    "captured_at": "2026-01-01T00:00:00.000Z",
+    "trace_count": 60,
+    "gesture": "drag",
+    "source": "synthetic-fixture",
+    "capture": {
+      "device_hint": "mouse",
+      "viewport": {
+        "w": 1512,
+        "h": 982
+      },
+      "dpr": 2,
+      "coalesced_events_used": true,
+      "median_sample_interval_ms": 8.316,
+      "median_chord_px": 258.545
+    },
+    "units": {
+      "length": "css_px",
+      "time": "ms",
+      "velocity": "px/s",
+      "acceleration": "px/s^2",
+      "jerk": "px/s^3",
+      "curvature": "1/px"
+    }
+  },
+  "geometry": {
+    "_frame": "Chord-aligned. Origin at A, u = unit vector A->B, n = u rotated +90deg. Both components are FRACTIONS OF CHORD LENGTH |AB|, so the profile is scale-free and transfers between short and long drags. perp is canonicalised to the +n side; the generator flips the sign with p=0.5.",
+    "control_point_1": {
+      "along": {
+        "mu": 0.331408,
+        "sigma": 0.005249
+      },
+      "perp": {
+        "mu": 0.041644,
+        "sigma": 0.042018
+      }
+    },
+    "control_point_2": {
+      "along": {
+        "mu": 0.670522,
+        "sigma": 0.004476
+      },
+      "perp": {
+        "mu": 0.040454,
+        "sigma": 0.035153
+      }
+    },
+    "control_point_perp_correlation": 0.3862,
+    "drift": {
+      "amplitude_frac_chord": {
+        "mu": 0.002144,
+        "sigma": 0.001572
+      },
+      "n_harmonics": 5
+    },
+    "path_efficiency": {
+      "mu": 0.991978,
+      "sigma": 0.00725
+    },
+    "curvature_abs": {
+      "mu": 0.01440448,
+      "sigma": 0.02026846,
+      "p95": 0.06023559
+    },
+    "overshoot_frac_chord": {
+      "mu": 0,
+      "sigma": 0
+    }
+  },
+  "timing": {
+    "duration_ms": {
+      "mu": 560.4,
+      "sigma": 98.094938
+    },
+    "peak_velocity_px_s": {
+      "mu": 1007.985793,
+      "sigma": 254.987473
+    },
+    "time_to_peak_frac": {
+      "mu": 0.353806,
+      "sigma": 0.103827
+    },
+    "submovement_count": {
+      "mu": 1.633333,
+      "sigma": 0.636906
+    },
+    "primary_amplitude_frac": {
+      "mu": 0.932297,
+      "sigma": 0.13091
+    },
+    "corrective_onset_frac": {
+      "mu": 0.635327,
+      "sigma": 0.101931
+    },
+    "sample_interval_ms": {
+      "mu": 8.302,
+      "sigma": 2.288,
+      "min": 3.948,
+      "max": 32.351
+    }
+  },
+  "kinematics": {
+    "_note": "Pooled over active samples (v > 5 px/s) across all traces.",
+    "velocity_px_s": {
+      "mu": 447.226,
+      "sigma": 343.203,
+      "p05": 27.949,
+      "p50": 378.201,
+      "p95": 1088.998
+    },
+    "tangential_accel_px_s2": {
+      "mu": -1.258,
+      "sigma": 6409.494,
+      "p05": -7838.214,
+      "p95": 10002.371
+    },
+    "jerk_px_s3": {
+      "mu": -7302.035,
+      "sigma": 214382.567,
+      "_role": "DIAGNOSTIC ONLY — never a fit target, see §6.5"
+    }
+  },
+  "noise": {
+    "tremor_px": {
+      "sigma": 0.2368
+    },
+    "tremor_hz": {
+      "mu": 10.220313,
+      "sigma": 7.101972
+    },
+    "quantization": "integer_delta"
+  },
+  "pauses": {
+    "velocity_threshold_px_s": 5,
+    "count": {
+      "mu": 0,
+      "sigma": 0
+    },
+    "duration_ms": {
+      "mu": 0,
+      "sigma": 0
+    }
+  },
+  "theta": {
+    "kappa_T": 1.327338776884202,
+    "kappa_v": 0.9446521694505603,
+    "kappa_drift": 0.9860635613808223,
+    "kappa_tremor": 0.7601583799268301,
+    "kappa_corr": 1.379104044073668
+  },
+  "loss": 0.082304,
+  "calibrated_at": "2026-08-21T09:46:10.752Z",
+  "generator_version": "2.0.0",
+  "calibration_residuals": {
+    "duration_ms.mu": 0.123554,
+    "peak_velocity_px_s.mu": 0.123449,
+    "time_to_peak_frac.mu": 0.122372,
+    "velocity_px_s.mu": 0.032062,
+    "velocity_px_s.sigma": 0.042498,
+    "velocity_px_s.p95": 0.098542,
+    "path_efficiency.mu": 0.122503,
+    "curvature_abs.mu": -0.091467,
+    "submovement_count.mu": 0.030094
+  }
+}

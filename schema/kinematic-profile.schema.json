@@ -1,0 +1,249 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://pie.local/schema/kinematic-profile.schema.json",
+  "title": "KinematicProfile",
+  "description": "PIE §5.3. Every field is produced by the fitter from real traces; no field exists that nothing measures.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "metadata", "geometry", "timing", "kinematics", "noise", "pauses"],
+  "definitions": {
+    "dist": {
+      "type": "object",
+      "required": ["mu", "sigma"],
+      "properties": {
+        "mu": { "type": "number" },
+        "sigma": { "type": "number", "minimum": 0 }
+      }
+    },
+    "controlPoint": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["along", "perp"],
+      "properties": {
+        "along": { "$ref": "#/definitions/dist" },
+        "perp": { "$ref": "#/definitions/dist" }
+      }
+    }
+  },
+  "properties": {
+    "schema_version": { "const": "2.0" },
+
+    "metadata": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["profile_id", "captured_at", "trace_count", "gesture", "source", "capture", "units"],
+      "properties": {
+        "profile_id": { "type": "string", "minLength": 1 },
+        "captured_at": { "type": "string", "format": "date-time" },
+        "trace_count": { "type": "integer", "minimum": 20 },
+        "gesture": { "enum": ["drag", "move", "click"] },
+        "source": { "enum": ["capture", "synthetic-fixture"] },
+        "capture": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "device_hint",
+            "viewport",
+            "dpr",
+            "coalesced_events_used",
+            "median_sample_interval_ms",
+            "median_chord_px"
+          ],
+          "properties": {
+            "device_hint": { "enum": ["mouse", "trackpad", "touch", "unknown"] },
+            "viewport": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["w", "h"],
+              "properties": {
+                "w": { "type": "number", "exclusiveMinimum": 0 },
+                "h": { "type": "number", "exclusiveMinimum": 0 }
+              }
+            },
+            "dpr": { "type": "number", "exclusiveMinimum": 0 },
+            "coalesced_events_used": { "type": "boolean" },
+            "median_sample_interval_ms": { "type": "number", "exclusiveMinimum": 0 },
+            "median_chord_px": { "type": "number", "exclusiveMinimum": 0 }
+          }
+        },
+        "units": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["length", "time", "velocity", "acceleration", "jerk", "curvature"],
+          "properties": {
+            "length": { "const": "css_px" },
+            "time": { "const": "ms" },
+            "velocity": { "const": "px/s" },
+            "acceleration": { "const": "px/s^2" },
+            "jerk": { "const": "px/s^3" },
+            "curvature": { "const": "1/px" }
+          }
+        }
+      }
+    },
+
+    "geometry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "_frame",
+        "control_point_1",
+        "control_point_2",
+        "control_point_perp_correlation",
+        "drift",
+        "path_efficiency",
+        "curvature_abs",
+        "overshoot_frac_chord"
+      ],
+      "properties": {
+        "_frame": { "type": "string" },
+        "control_point_1": { "$ref": "#/definitions/controlPoint" },
+        "control_point_2": { "$ref": "#/definitions/controlPoint" },
+        "control_point_perp_correlation": { "type": "number", "minimum": -1, "maximum": 1 },
+        "drift": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["amplitude_frac_chord", "n_harmonics"],
+          "properties": {
+            "amplitude_frac_chord": { "$ref": "#/definitions/dist" },
+            "n_harmonics": { "type": "integer", "minimum": 1, "maximum": 5 }
+          }
+        },
+        "path_efficiency": { "$ref": "#/definitions/dist" },
+        "curvature_abs": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["mu", "sigma", "p95"],
+          "properties": {
+            "mu": { "type": "number", "minimum": 0 },
+            "sigma": { "type": "number", "minimum": 0 },
+            "p95": { "type": "number", "minimum": 0 }
+          }
+        },
+        "overshoot_frac_chord": { "$ref": "#/definitions/dist" }
+      }
+    },
+
+    "timing": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "duration_ms",
+        "peak_velocity_px_s",
+        "time_to_peak_frac",
+        "submovement_count",
+        "primary_amplitude_frac",
+        "corrective_onset_frac",
+        "sample_interval_ms"
+      ],
+      "properties": {
+        "duration_ms": { "$ref": "#/definitions/dist" },
+        "peak_velocity_px_s": { "$ref": "#/definitions/dist" },
+        "time_to_peak_frac": { "$ref": "#/definitions/dist" },
+        "submovement_count": { "$ref": "#/definitions/dist" },
+        "primary_amplitude_frac": { "$ref": "#/definitions/dist" },
+        "corrective_onset_frac": { "$ref": "#/definitions/dist" },
+        "sample_interval_ms": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["mu", "sigma", "min", "max"],
+          "properties": {
+            "mu": { "type": "number", "exclusiveMinimum": 0 },
+            "sigma": { "type": "number", "minimum": 0 },
+            "min": { "type": "number", "exclusiveMinimum": 0 },
+            "max": { "type": "number", "exclusiveMinimum": 0 }
+          }
+        }
+      }
+    },
+
+    "kinematics": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["_note", "velocity_px_s", "tangential_accel_px_s2", "jerk_px_s3"],
+      "properties": {
+        "_note": { "type": "string" },
+        "velocity_px_s": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["mu", "sigma", "p05", "p50", "p95"],
+          "properties": {
+            "mu": { "type": "number", "minimum": 0 },
+            "sigma": { "type": "number", "minimum": 0 },
+            "p05": { "type": "number", "minimum": 0 },
+            "p50": { "type": "number", "minimum": 0 },
+            "p95": { "type": "number", "minimum": 0 }
+          }
+        },
+        "tangential_accel_px_s2": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["mu", "sigma", "p05", "p95"],
+          "properties": {
+            "mu": { "type": "number" },
+            "sigma": { "type": "number", "minimum": 0 },
+            "p05": { "type": "number" },
+            "p95": { "type": "number" }
+          }
+        },
+        "jerk_px_s3": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["mu", "sigma", "_role"],
+          "properties": {
+            "mu": { "type": "number" },
+            "sigma": { "type": "number", "minimum": 0 },
+            "_role": { "type": "string" }
+          }
+        }
+      }
+    },
+
+    "noise": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tremor_px", "tremor_hz", "quantization"],
+      "properties": {
+        "tremor_px": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["sigma"],
+          "properties": { "sigma": { "type": "number", "minimum": 0 } }
+        },
+        "tremor_hz": { "$ref": "#/definitions/dist" },
+        "quantization": { "enum": ["integer_delta", "subpixel"] }
+      }
+    },
+
+    "pauses": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["velocity_threshold_px_s", "count", "duration_ms"],
+      "properties": {
+        "velocity_threshold_px_s": { "type": "number", "exclusiveMinimum": 0 },
+        "count": { "$ref": "#/definitions/dist" },
+        "duration_ms": { "$ref": "#/definitions/dist" }
+      }
+    },
+
+    "theta": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kappa_T", "kappa_v", "kappa_drift", "kappa_tremor", "kappa_corr"],
+      "properties": {
+        "kappa_T": { "type": "number", "exclusiveMinimum": 0 },
+        "kappa_v": { "type": "number", "exclusiveMinimum": 0 },
+        "kappa_drift": { "type": "number", "minimum": 0 },
+        "kappa_tremor": { "type": "number", "minimum": 0 },
+        "kappa_corr": { "type": "number", "minimum": 0 }
+      }
+    },
+    "loss": { "type": "number", "minimum": 0 },
+    "calibrated_at": { "type": "string", "format": "date-time" },
+    "generator_version": { "type": "string" },
+    "calibration_residuals": {
+      "type": "object",
+      "additionalProperties": { "type": "number" }
+    }
+  }
+}
