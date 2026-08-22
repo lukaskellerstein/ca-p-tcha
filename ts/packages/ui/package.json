@@ -1,0 +1,13 @@
+{
+  "name": "@pie/ui",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Harness chrome shared by the challenge apps. Browser-side React; never imports @pie/lab.",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "peerDependencies": {
+    "react": "^18.3.1"
+  }
+}

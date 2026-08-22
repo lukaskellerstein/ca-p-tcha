@@ -1,15 +1,52 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   analyze,
   MIN_TRACES,
   RECOMMENDED_TRACES,
   recorderMain,
+  type GestureKind,
   type RawTrace,
 } from '@pie/core';
-import { LinePlot } from './LinePlot.js';
+import { LinePlot } from '@pie/ui';
+import { ClickSurface } from './ClickSurface.js';
+import { DragSurface } from './DragSurface.js';
 
-const HANDLE_INSET = 5;
-const ZONE_W = 70;
+/**
+ * One capture mode per gesture — and therefore one per challenge shape.
+ *
+ * This is not presentation. `fitProfile` refuses a set of traces that mixes
+ * gesture kinds, because a profile *is* a distribution over one kind of
+ * movement: the ballistic pull of a slider and the approach-and-press onto a
+ * small tile have different velocity profiles, different correction structure
+ * and different durations. Keeping the traces in separate buckets is what makes
+ * "capture for the tiles challenge" a coherent thing to do rather than a way to
+ * poison a drag profile.
+ */
+type Mode = {
+  gesture: GestureKind;
+  /** The challenge this profile is for, as it appears at :4700. */
+  challenge: string;
+  label: string;
+  instruction: string;
+};
+
+const MODES: Mode[] = [
+  {
+    gesture: 'drag',
+    challenge: 'Slider',
+    label: 'Slider — drag',
+    instruction:
+      'Drag the handle from the left edge into the green zone, the way you normally would.',
+  },
+  {
+    gesture: 'click',
+    challenge: 'Tiles',
+    label: 'Tiles — click',
+    instruction:
+      'Click the highlighted tile. A new one lights up each time — move and click at your ' +
+      'natural pace; the approach is what is being recorded.',
+  },
+];
 
 type TraceStats = {
   samples: number;
@@ -49,6 +86,12 @@ function summarise(trace: RawTrace): TraceStats {
   };
 }
 
+/** `?gesture=click` deep-links the mode, so a challenge page can point straight at it. */
+function initialGesture(): GestureKind {
+  const q = new URLSearchParams(window.location.search).get('gesture');
+  return MODES.some((m) => m.gesture === q) ? (q as GestureKind) : 'drag';
+}
+
 /**
  * Capture studio.
  *
@@ -63,77 +106,33 @@ function summarise(trace: RawTrace): TraceStats {
  * immediately rather than at fitting time.
  */
 export function App(): JSX.Element {
-  const trackRef = useRef<HTMLDivElement>(null);
-  const handleRef = useRef<HTMLDivElement>(null);
-  const draggingRef = useRef(false);
-  const grabDxRef = useRef(0);
-
   const [ready, setReady] = useState(false);
-  const [left, setLeft] = useState(HANDLE_INSET);
-  const [traces, setTraces] = useState<RawTrace[]>([]);
-  const [message, setMessage] = useState<{ text: string; kind: 'ok' | 'bad' | 'note' } | null>(null);
+  const [gesture, setGesture] = useState<GestureKind>(initialGesture);
+  /** Traces per gesture. Switching modes must never pool two kinds together. */
+  const [byGesture, setByGesture] = useState<Partial<Record<GestureKind, RawTrace[]>>>({});
+  const [message, setMessage] = useState<{ text: string; kind: 'ok' | 'bad' | 'note' } | null>(
+    null,
+  );
 
   useEffect(() => {
     recorderMain();
     setReady(typeof window.__pie_recorder?.start === 'function');
   }, []);
 
-  const maxX = useCallback(() => {
-    const track = trackRef.current;
-    const handle = handleRef.current;
-    if (!track || !handle) return 0;
-    return track.clientWidth - handle.offsetWidth - HANDLE_INSET;
-  }, []);
+  const mode = MODES.find((m) => m.gesture === gesture) ?? MODES[0];
+  const traces = useMemo(() => byGesture[gesture] ?? [], [byGesture, gesture]);
 
-  const onPointerDown = useCallback((ev: React.PointerEvent<HTMLDivElement>) => {
-    if (ev.button !== 0) return;
-    const handle = handleRef.current;
-    if (!handle) return;
-    draggingRef.current = true;
-    grabDxRef.current = ev.clientX - handle.getBoundingClientRect().left;
-    handle.setPointerCapture?.(ev.pointerId);
-    window.__pie_recorder?.start({ gesture: 'drag' });
-  }, []);
-
-  useEffect(() => {
-    const onMove = (ev: PointerEvent) => {
-      if (!draggingRef.current) return;
-      const track = trackRef.current;
-      if (!track) return;
-      const x = ev.clientX - track.getBoundingClientRect().left - grabDxRef.current;
-      setLeft(Math.max(HANDLE_INSET, Math.min(maxX(), x)));
-    };
-    const onUp = () => {
-      if (!draggingRef.current) return;
-      draggingRef.current = false;
-      const trace = window.__pie_recorder?.stop();
-      const handle = handleRef.current;
-      const reached = !!handle && handle.offsetLeft >= maxX() - ZONE_W;
-      setLeft(HANDLE_INSET);
-      if (!trace) return;
-      if (!reached) {
-        setMessage({ text: 'discarded: did not reach the zone', kind: 'bad' });
-        return;
-      }
-      if (trace.samples.length < 12) {
-        setMessage({
-          text: `discarded: only ${trace.samples.length} samples`,
-          kind: 'bad',
-        });
-        return;
-      }
+  const onTrace = useCallback(
+    (trace: RawTrace) => {
       setMessage(null);
-      setTraces((t) => [...t, trace]);
-    };
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
-    window.addEventListener('pointercancel', onUp);
-    return () => {
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
-      window.removeEventListener('pointercancel', onUp);
-    };
-  }, [maxX]);
+      setByGesture((prev) => ({ ...prev, [trace.meta.gesture]: [...(prev[trace.meta.gesture] ?? []), trace] }));
+    },
+    [],
+  );
+
+  const onReject = useCallback((reason: string) => {
+    setMessage({ text: reason, kind: 'bad' });
+  }, []);
 
   const last = useMemo(
     () => (traces.length ? summarise(traces[traces.length - 1]) : null),
@@ -150,23 +149,51 @@ export function App(): JSX.Element {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `capture-${Date.now()}.traces.json`;
+    // The gesture is in the filename because it is the one thing that decides
+    // whether two files may be fitted together.
+    a.download = `capture-${gesture}-${Date.now()}.traces.json`;
     document.body.appendChild(a);
     a.click();
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
-  }, [traces]);
+  }, [traces, gesture]);
 
   const enough = traces.length >= MIN_TRACES;
 
   return (
     <main>
       <h1>Capture</h1>
+
+      <div className="row modes">
+        {MODES.map((m) => {
+          const n = (byGesture[m.gesture] ?? []).length;
+          return (
+            <button
+              key={m.gesture}
+              className={m.gesture === gesture ? 'primary' : ''}
+              onClick={() => {
+                setGesture(m.gesture);
+                setMessage(null);
+              }}
+            >
+              {m.label}
+              {n > 0 && <span className="badge">{n}</span>}
+            </button>
+          );
+        })}
+      </div>
+
       <p className="sub">
-        Drag the handle from the left edge into the green zone, the way you normally
-        would. Repeat until you have at least {MIN_TRACES} traces —{' '}
-        {RECOMMENDED_TRACES} or more makes the fitted sigma mean something. Then
-        export and drop the file into <code>data/raw/</code>.
+        {mode.instruction} Repeat until you have at least {MIN_TRACES} traces —{' '}
+        {RECOMMENDED_TRACES} or more makes the fitted sigma mean something. Then export and
+        either drop the file into <code>data/raw/</code> or load it straight into the{' '}
+        <a href="/explorer/">profile explorer</a>.
+      </p>
+
+      <p className="note">
+        This records the <code>{mode.gesture}</code> gesture, which is what the{' '}
+        <strong>{mode.challenge}</strong> challenge needs. A profile covers exactly one
+        gesture kind, so these two sets are kept apart and exported separately.
       </p>
 
       {!ready && (
@@ -176,21 +203,15 @@ export function App(): JSX.Element {
       )}
 
       <div className="card">
-        <div ref={trackRef} id="track">
-          <div id="zone" />
-          <div
-            ref={handleRef}
-            id="handle"
-            style={{ left: `${left}px` }}
-            onPointerDown={onPointerDown}
-          >
-            &rsaquo;
-          </div>
-        </div>
+        {gesture === 'drag' ? (
+          <DragSurface onTrace={onTrace} onReject={onReject} />
+        ) : (
+          <ClickSurface onTrace={onTrace} onReject={onReject} />
+        )}
         <progress max={RECOMMENDED_TRACES} value={Math.min(RECOMMENDED_TRACES, traces.length)} />
         <div className="row">
           <span className="mono">
-            <strong>{traces.length}</strong> traces
+            <strong>{traces.length}</strong> {mode.gesture} traces
           </span>
           {message ? (
             <span className={message.kind}>{message.text}</span>
@@ -206,15 +227,21 @@ export function App(): JSX.Element {
         </div>
         <div className="row" style={{ marginTop: 14 }}>
           <button className="primary" disabled={!enough} onClick={exportTraces}>
-            Export JSON
+            Export {mode.gesture} JSON
           </button>
-          <button disabled={!traces.length} onClick={() => setTraces((t) => t.slice(0, -1))}>
+          <button
+            disabled={!traces.length}
+            onClick={() =>
+              setByGesture((prev) => ({ ...prev, [gesture]: (prev[gesture] ?? []).slice(0, -1) }))
+            }
+          >
             Undo last
           </button>
           <button
             onClick={() => {
-              if (traces.length && !confirm(`Discard all ${traces.length} captured traces?`)) return;
-              setTraces([]);
+              if (traces.length && !confirm(`Discard all ${traces.length} ${gesture} traces?`))
+                return;
+              setByGesture((prev) => ({ ...prev, [gesture]: [] }));
               setMessage(null);
             }}
           >

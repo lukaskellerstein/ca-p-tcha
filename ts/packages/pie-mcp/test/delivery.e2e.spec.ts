@@ -36,7 +36,7 @@ async function startTargetServer(
   timeoutMs = 30_000,
 ): Promise<{ server: ChildProcess; baseUrl: string }> {
   const proc = spawn('npx', ['tsx', 'scripts/serve.ts'], {
-    env: { ...process.env, PIE_PORT: '0' },
+    env: { ...process.env, PIE_PORT: '0', PIE_CONTROL: '0' },
     stdio: ['ignore', 'pipe', 'ignore'],
   });
   const deadline = Date.now() + timeoutMs;

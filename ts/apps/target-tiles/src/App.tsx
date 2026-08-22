@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { AgentPanel, GestureStats } from '@pie/ui';
 import {
   DETECTOR_VERSION,
   evaluate,
@@ -31,6 +32,14 @@ export function App(): JSX.Element {
 
   const [picked, setPicked] = useState<number[]>([]);
   const [state, setState] = useState<TileState>(IDLE_STATE);
+  /**
+   * The approach to the most recent tile, for the stats panel.
+   *
+   * For this challenge the gesture worth describing is the travel *between*
+   * clicks, not the click itself: a click is one point, and it is the move onto
+   * the tile that carries the velocity profile a detector can reason about.
+   */
+  const [lastApproach, setLastApproach] = useState<{ x: number; y: number; t: number }[]>([]);
 
   const reset = useCallback(() => {
     clicksRef.current = [];
@@ -38,6 +47,7 @@ export function App(): JSX.Element {
     downRef.current = null;
     setPicked([]);
     setState(IDLE_STATE);
+    setLastApproach([]);
   }, []);
 
   // Pointer motion between clicks is the signal this detector cares about most,
@@ -81,6 +91,7 @@ export function App(): JSX.Element {
         hold_ms: downRef.current ? ev.timeStamp - downRef.current.t : 0,
       };
       clicksRef.current.push(click);
+      setLastApproach(travel);
 
       const next = [...picked, index];
       setPicked(next);
@@ -184,6 +195,9 @@ export function App(): JSX.Element {
           <code>{REJECT_AT}</code>.
         </p>
       </div>
+
+      <GestureStats samples={lastApproach} what="click approach" />
+      <AgentPanel target="tiles" />
     </main>
   );
 }

@@ -36,11 +36,30 @@ description: Project configuration — research question, architecture, paths, d
   a hard boundary, not a convention (see below)
 - **Structure**:
   - `ts/packages/core` → `@pie/core` — analyser, seeded PRNG, generative engine,
-    calibration, the injectable page recorder, plot maths. **Isomorphic: safe to
-    bundle for the browser**
-  - `ts/packages/lab` → `@pie/lab` — profile fitting + JSON Schema, target adapter,
+    calibration, **the profile fitter** (`src/fit/`), the injectable page
+    recorder, plot maths. **Isomorphic: safe to bundle for the browser**. The
+    fitter lives here rather than in `@pie/lab` because it is pure arithmetic
+    over the analyser's output, and because the capture studio and profile
+    explorer must fit with the *same* code `npm run fit` runs — a second
+    in-browser implementation is the drift §2 exists to prevent. `@pie/lab`
+    re-exports it, so every existing caller and `fit.spec.ts` are unchanged
+  - `ts/packages/ui` → `@pie/ui` — UI shared by the apps: `AgentPanel` (the run
+    buttons), `GestureStats` (last-gesture kinematics + speed profile, on every
+    challenge) and `LinePlot` (previously duplicated byte-for-byte in
+    capture-studio and profile-explorer). Browser-side React, under the same
+    import ban as `@pie/core` (no `node:*`, never `@pie/lab`) because it is
+    bundled into a target page. The two challenge apps still share no *detector*
+    code — that is what keeps them two independent measurements — but a plot and
+    a stats table are not detectors. `GestureStats` reads `analyze` from
+    `@pie/core`, so the numbers on a challenge page are the analyser's, not a
+    second definition of "peak velocity"
+  - `ts/packages/lab` → `@pie/lab` — JSON Schema validation, target adapter,
     trial runner, naive baselines, discriminator, report renderer, browser
-    driver. **Node only** (playwright, ajv, fs). Its `src/ports.ts` is the single
+    driver, `src/control.ts` (the on-demand delivery run behind the challenge
+    pages' agent buttons) and `src/browser.ts` (probe / adopt / launch for the
+    shared CDP browser, subpath `@pie/lab/browser`, used by both `scripts/serve.ts`
+    and `scripts/launch-browser.ts` so one browser lifetime has one
+    implementation). **Node only** (playwright, ajv, fs). Its `src/ports.ts` is the single
     source of truth for every port this repo listens on — the block `4700-4709`,
     chosen so nothing collides with the 3000/9334 crowd — and is published as the
     dependency-free subpath `@pie/lab/ports` so `scripts/serve.ts` can read a
@@ -56,8 +75,24 @@ description: Project configuration — research question, architecture, paths, d
   - `ts/apps/target-slider` — one-drag challenge, plus the detector you own
   - `ts/apps/target-tiles` — click-a-sequence-of-tiles challenge, with its own
     detector that shares no code with the slider's, on purpose
-  - `ts/apps/capture-studio` — record real human drags, export them for fitting
-  - `ts/apps/profile-explorer` — load a profile, generate live, watch residuals
+  - Both challenge apps mount `@pie/ui`'s `AgentPanel`, which renders **only**
+    when `GET /api/capabilities` reports the run endpoint live. `npm run serve`
+    enables it; the lab and both e2e suites spawn `serve.ts` with
+    `PIE_CONTROL=0`, so during a measured run the panel is not on the page at
+    all and the target is the plain challenge (asserted in
+    `packages/lab/test/control.e2e.spec.ts`)
+  - `ts/apps/capture-studio` — record real human motion, **one mode per gesture**:
+    the drag track for the slider and a tile grid that records `click`
+    approaches for the tiles. Deep-linked as `/capture/?gesture=click`. The split
+    is not cosmetic — `fitProfile` refuses a set that mixes gesture kinds, so
+    traces are kept in separate buckets and exported separately as
+    `capture-<gesture>-<ts>.traces.json`
+  - `ts/apps/profile-explorer` — load a **profile or a raw capture**: a dropped
+    `*.traces.json` is fitted in the page, and Calibrate runs Stage E in a Web
+    Worker (tens of seconds; on the main thread it is a frozen tab). It reports
+    the in-sample residual *and* the held-out one separately, the same split
+    `scripts/calibrate-profile.ts` makes — collapsing them is how a profile comes
+    to look like it passes §6.7 when it does not
   - `ts/scripts/` — `tsx` entrypoints for the npm scripts, incl. `launch-browser.ts`
     (the shared CDP browser on `:4709` both MCP servers attach to, spec 02 §3;
     `PIE_WINDOW=1280,900` when a challenge does not fit the default window),
@@ -94,12 +129,47 @@ description: Project configuration — research question, architecture, paths, d
     — the delivered gestures the exp02 discriminator scores. Raw motion, so it
     stays gitignored)
   - `docs/my-specs/NN-<name>/spec.md` → the design specs (01 = PIE motor layer,
-    02 = agent perception & decision layer)
+    02 = agent perception & decision layer, 03 = challenge surface: the deployed
+    CAPTCHA families replicated locally, one app + one detector each. **Design
+    only — none of its nine new targets is built yet**, and it is the spec that
+    adds a keystroke model and an arc-constrained drag to PIE when they are)
   - `docs/thesis/` → the scientific document. **Does not exist yet**; the commit
     that creates it adds its layout to this list at the same time
 - **Build** (from `ts/`): `npm run build:apps` (vite, per workspace)
 - **Run locally** (from `ts/`): `npm run serve` → `http://localhost:4700` (builds
-  apps first). Single app in dev: `npm run dev:target` / `dev:capture` / `dev:explorer`
+  apps first). The index is grouped **Challenges** (the targets, each with its
+  own detector) vs **Recording & analysis** (the instruments). Single app in dev:
+  `npm run dev:target` / `dev:tiles` / `dev:capture` / `dev:explorer`
+- **`npm run serve -- --with-cdp`** also launches a headed Chromium with a
+  DevTools port (`PIE_CDP_PORT`, default 4709) on the index. The launcher and
+  `/api/run`'s `connectOverCDP` read that **one** value: when they disagreed the
+  handler quietly failed to find the calling tab and ran in an invisible window
+  instead, which looks exactly like a button that does nothing. Open a challenge in
+  *that* browser and a run button drives **the tab you are looking at** — the
+  panel publishes `window.__pie_client_id`, and `control.ts` finds the matching
+  page over CDP. An attached run neither navigates nor resizes the tab (it
+  `reset`s the challenge in place) and never closes it. Without a CDP-reachable
+  page it falls back to opening its own, and says which it did (`page:
+  'attached' | 'new-tab'`) — pinned in `control.e2e.spec.ts`
+- **Press `b` in that terminal to open or reopen the CDP browser**, at any time
+  and whether or not the flag was passed. It is not a convenience: a Chromium
+  whose last tab closes does **not** exit — it runs on windowless, still holding
+  the DevTools port, and a headed one that has served a run then refuses
+  `connectOverCDP` outright, so every button opens a throwaway window instead.
+  Restarting does not help either: the second Chromium cannot bind the port on
+  IPv4 and binds `[::1]` instead, leaving two browsers behind one `localhost`.
+  `ensureCdpBrowser` (`@pie/lab/browser`, also behind `npm run browser`) probes
+  `127.0.0.1` and adopts what is there — reopening a window when the browser has
+  none — and launches only when nothing answers. A run never closes the shared
+  browser's last tab for the same reason. `browser.e2e.spec.ts` pins it
+- **The `/api/run` control endpoint** (`serve.ts`, `PIE_CONTROL=0` disables it):
+  delivers the **oracle** plan through one arm — `pie`, `robotic-line`,
+  `robotic-pw` — and returns `answered` / `flagged` / `solved` separately. It
+  imports `@pie/lab` *lazily inside the handler*, so a server spawned to serve
+  static files never loads playwright. **Not a measurement**: perception is
+  bypassed, so nothing it returns is a solve rate and no result from it belongs
+  in `data/runs.db` — every payload carries `notMeasurement: true` for that
+  reason. The measured loop is `py/run_experiment.py`
 - **Test** (from `ts/`): `npm run check` (typecheck + lint + vitest) ·
   `npm run test:e2e` (browser tests, builds apps first) · `npm run lab` →
   `reports/report.html`. All npm scripts run from `ts/`, e.g. `cd ts && npm run check`.
@@ -151,6 +221,7 @@ moving code between the two packages:
 |:--|:--|
 | `@pie/core` may not import `node:*`, `playwright`, `ajv` | the apps bundle it; a node import breaks all four |
 | `@pie/core` may not import `@pie/lab` | wrong direction |
+| `@pie/ui` may not import `node:*`, `playwright`, `ajv`, or `@pie/lab` | it is bundled into a challenge page; a target must not import the harness measuring it |
 | `apps/*` may not import `@pie/lab` | it is Node-only |
 | `Math.random()` banned in `packages/*/src` | spec §7 — every draw comes from a seeded `Rng`, or reproducibility is unsatisfiable and seed reuse is invisible |
 

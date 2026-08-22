@@ -3,10 +3,23 @@
  *
  * Everything in the emitted profile is *measured*. The illustrative numbers in
  * the spec are shape hints for fixture authors; none of them appear here.
+ *
+ * This lives in @pie/core rather than @pie/lab because it is pure arithmetic
+ * over the analyser's output — no filesystem, no ajv, no Playwright — and
+ * because the capture studio and the profile explorer have to fit with the
+ * *same* code the offline `npm run fit` runs. A second in-browser implementation
+ * is exactly the drift §2 exists to prevent: the profile shown next to a capture
+ * would describe a fitter that exists nowhere else. Schema validation and file
+ * writing stay in @pie/lab, which is where the Node-only dependencies belong.
  */
 
-import { MIN_TRACES, RECOMMENDED_TRACES, V_MIN, analyze, chordFrame, dist, fitCubicBezier, mean, median, percentile, stddev, toChordFrac } from '@pie/core';
-import type { ChordFrame, Dist, GestureKind, KinematicProfile, Kinematics, Point, QuantizationMode, RawTrace } from '@pie/core';
+import { MIN_TRACES, RECOMMENDED_TRACES } from '../capture/requirements.js';
+import { chordFrame, fitCubicBezier, toChordFrac } from '../engine/geometry.js';
+import type { ChordFrame } from '../engine/geometry.js';
+import { V_MIN, analyze } from '../kinematics/features.js';
+import type { Kinematics } from '../kinematics/features.js';
+import { dist, mean, median, percentile, stddev } from '../kinematics/stats.js';
+import type { Dist, GestureKind, KinematicProfile, Point, QuantizationMode, RawTrace } from '../types.js';
 
 export { MIN_TRACES, RECOMMENDED_TRACES };
 

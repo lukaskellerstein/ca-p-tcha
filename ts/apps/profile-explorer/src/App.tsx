@@ -1,24 +1,86 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   analyze,
   computeLoss,
+  fitProfileWithReport,
   fitTargets,
   generateManifest,
   measureBatch,
+  MIN_TRACES,
   randomSeed,
+  RECOMMENDED_TRACES,
   seedFrom,
   synthesizeHumanTraces,
   trimToMovement,
   type CalibratedProfile,
+  type KinematicProfile,
   type PlotSeries,
+  type RawTrace,
   type Theta,
 } from '@pie/core';
+import { LinePlot } from '@pie/ui';
+import type { CalibrateRequest, CalibrateResponse } from './calibrate.worker.js';
 import referenceProfile from '../../../../data/profiles/ref-synthetic-0001.calibrated.json';
-import { LinePlot } from './LinePlot.js';
 
 /** Gestures per residual evaluation. Small enough to stay interactive. */
 const M = 120;
 const OVERLAY_N = 12;
+
+/**
+ * Two seed labels, deliberately different — the same split
+ * `scripts/calibrate-profile.ts` makes.
+ *
+ * Stage E optimises theta against the draws `CALIBRATE_SEED_LABEL` produces, so
+ * the residual it reports is in-sample by construction and biased low. The panel
+ * on this page grades `SEED_LABEL`, a sequence the solver never saw, and *that*
+ * is the number worth believing. Collapsing the two so the screen shows one
+ * tidy figure is how a profile comes to look like it passes §6.7 when it does
+ * not: on a 24-trace capture the in-sample figure lands at 0.230σ and the
+ * held-out one at 0.39σ, on opposite sides of the 0.25 threshold.
+ */
+const SEED_LABEL = 'explorer';
+const CALIBRATE_SEED_LABEL = 'explorer-calibrate';
+
+/** theta before any calibration has been run: the generator's neutral point. */
+const NEUTRAL_THETA: Theta = {
+  kappa_T: 1,
+  kappa_v: 1,
+  kappa_drift: 1,
+  kappa_tremor: 1,
+  kappa_corr: 1,
+};
+
+/**
+ * What a dropped file turned out to be.
+ *
+ * The capture studio exports `RawTrace[]` and the offline pipeline exports a
+ * fitted profile, so the explorer is handed two quite different shapes through
+ * one file input. Sniffing them apart here is what lets a capture go straight
+ * from the studio into this page without a detour through a terminal.
+ */
+type Loaded =
+  | { kind: 'profile' }
+  | { kind: 'fitted'; traceCount: number; warnings: string[] };
+
+/** Progress of an in-page Stage E run. `null` when none has been started. */
+type CalibrationState =
+  | null
+  | { state: 'running'; iteration: number; loss: number | null }
+  | { state: 'done'; worstResidual: number; elapsedMs: number }
+  | { state: 'error'; message: string };
+
+/** Detect a raw traces export without trusting it: every element must look like a trace. */
+function asTraces(parsed: unknown): RawTrace[] | null {
+  if (!Array.isArray(parsed) || parsed.length === 0) return null;
+  const ok = parsed.every(
+    (t): t is RawTrace =>
+      !!t &&
+      typeof t === 'object' &&
+      Array.isArray((t as RawTrace).samples) &&
+      typeof (t as RawTrace).meta?.gesture === 'string',
+  );
+  return ok ? (parsed as RawTrace[]) : null;
+}
 
 const THETA_KEYS: { key: keyof Theta; label: string; max: number; effect: string }[] = [
   { key: 'kappa_T', label: 'κ_T', max: 3, effect: 'primary submovement duration → time_to_peak_frac' },
@@ -48,11 +110,15 @@ export function App(): JSX.Element {
   const [chord, setChord] = useState(() =>
     Math.round((referenceProfile as unknown as CalibratedProfile).metadata.capture.median_chord_px),
   );
+  const [loaded, setLoaded] = useState<Loaded>({ kind: 'profile' });
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [calibration, setCalibration] = useState<CalibrationState>(null);
+  const workerRef = useRef<Worker | null>(null);
 
   const targets = useMemo(() => fitTargets(profile), [profile]);
 
   const residuals = useMemo(() => {
-    const measured = measureBatch(profile, theta, { m: M, seedLabel: 'explorer' });
+    const measured = measureBatch(profile, theta, { m: M, seedLabel: SEED_LABEL });
     return computeLoss(measured, targets).residuals;
   }, [profile, theta, targets]);
 
@@ -116,27 +182,103 @@ export function App(): JSX.Element {
 
   const loadFile = useCallback((file: File) => {
     file.text().then((text) => {
+      setLoadError(null);
       try {
-        const parsed = JSON.parse(text) as CalibratedProfile;
-        if (!parsed.metadata?.profile_id) throw new Error('not a PIE profile');
-        setProfile(parsed);
-        setTheta(
-          parsed.theta ?? {
-            kappa_T: 1,
-            kappa_v: 1,
-            kappa_drift: 1,
-            kappa_tremor: 1,
-            kappa_corr: 1,
-          },
-        );
-        setChord(Math.round(parsed.metadata.capture.median_chord_px));
+        const parsed: unknown = JSON.parse(text);
+
+        // A raw capture: fit it here rather than sending the user to a terminal.
+        // `fitProfileWithReport` is the same function `npm run fit` calls — it
+        // moved into @pie/core precisely so this page could run it (§2).
+        const traces = asTraces(parsed);
+        if (traces) {
+          if (traces.length < MIN_TRACES) {
+            throw new Error(
+              `${traces.length} traces is below the ${MIN_TRACES} the fitter requires — ` +
+                'a sigma fitted to fewer is mostly sampling error. Capture more and re-export.',
+            );
+          }
+          const { profile: fitted, warnings } = fitProfileWithReport(traces, {
+            source: 'capture',
+            profileId: `local-fit-${file.name.replace(/\.traces\.json$/, '')}`,
+          });
+          // Fitted, not calibrated: theta is the generator's neutral point until
+          // Stage E runs. Showing a calibrated profile's theta here would be a
+          // number nothing produced.
+          setProfile({ ...fitted, theta: NEUTRAL_THETA } as CalibratedProfile);
+          setTheta({ ...NEUTRAL_THETA });
+          setChord(Math.round(fitted.metadata.capture.median_chord_px));
+          setLoaded({ kind: 'fitted', traceCount: traces.length, warnings });
+          setCalibration(null);
+          return;
+        }
+
+        const p = parsed as CalibratedProfile;
+        if (!p?.metadata?.profile_id) {
+          throw new Error(
+            'not a PIE profile, and not a raw traces export either. Expected either a ' +
+              'fitted profile (an object with metadata.profile_id) or the capture ' +
+              "studio's `*.traces.json` (an array of {samples, meta}).",
+          );
+        }
+        setProfile(p);
+        setTheta(p.theta ?? { ...NEUTRAL_THETA });
+        setChord(Math.round(p.metadata.capture.median_chord_px));
+        setLoaded({ kind: 'profile' });
+        setCalibration(null);
       } catch (err) {
-        alert(`Could not load profile: ${err instanceof Error ? err.message : String(err)}`);
+        setLoadError(err instanceof Error ? err.message : String(err));
       }
     });
   }, []);
 
+  /**
+   * Run Stage E in a worker.
+   *
+   * Deliberately not on the main thread: this is tens of seconds of solver, and
+   * a frozen tab is indistinguishable from a crash.
+   */
+  const runCalibration = useCallback(() => {
+    workerRef.current?.terminate();
+    const worker = new Worker(new URL('./calibrate.worker.ts', import.meta.url), {
+      type: 'module',
+    });
+    workerRef.current = worker;
+    setCalibration({ state: 'running', iteration: 0, loss: null });
+
+    worker.onmessage = (ev: MessageEvent<CalibrateResponse>) => {
+      const msg = ev.data;
+      if (msg.kind === 'progress') {
+        setCalibration({ state: 'running', iteration: msg.iteration, loss: msg.loss });
+        return;
+      }
+      worker.terminate();
+      workerRef.current = null;
+      if (msg.kind === 'error') {
+        setCalibration({ state: 'error', message: msg.message });
+        return;
+      }
+      setProfile(msg.profile);
+      setTheta({ ...msg.profile.theta });
+      setCalibration({
+        state: 'done',
+        worstResidual: msg.worstResidual,
+        elapsedMs: msg.elapsedMs,
+      });
+    };
+
+    const req: CalibrateRequest = {
+      profile: profile as KinematicProfile,
+      m: M,
+      seedLabel: CALIBRATE_SEED_LABEL,
+    };
+    worker.postMessage(req);
+  }, [profile]);
+
+  // A worker outlives the component unless it is told not to.
+  useEffect(() => () => workerRef.current?.terminate(), []);
+
   const calibrated = profile.theta;
+  const calibrating = calibration?.state === 'running';
 
   return (
     <main>
@@ -158,14 +300,84 @@ export function App(): JSX.Element {
       <div className="card">
         <div className="row">
           <label className="note">
-            Load a profile:{' '}
+            Load a profile or a capture:{' '}
             <input
               type="file"
               accept="application/json"
               onChange={(e) => e.target.files?.[0] && loadFile(e.target.files[0])}
             />
           </label>
+          {loaded.kind === 'fitted' && (
+            <button className="primary" onClick={runCalibration} disabled={calibrating}>
+              {calibrating ? 'Calibrating…' : 'Calibrate (Stage E)'}
+            </button>
+          )}
         </div>
+        <p className="note" style={{ marginTop: 8 }}>
+          Takes either a fitted profile from <code>data/profiles/</code> or the capture
+          studio&rsquo;s <code>*.traces.json</code> — a raw export is fitted here, with the
+          same fitter <code>npm run fit</code> uses.
+        </p>
+
+        {loadError && (
+          <div className="banner" style={{ marginTop: 10 }}>
+            <strong>Could not load that file.</strong> {loadError}
+          </div>
+        )}
+
+        {loaded.kind === 'fitted' && (
+          <div className="banner" style={{ marginTop: 10 }}>
+            <strong>Fitted in the browser from {loaded.traceCount} raw traces.</strong>{' '}
+            {calibration?.state === 'done' ? (
+              <>
+                Calibrated here too, in {(calibration.elapsedMs / 1000).toFixed(1)} s. Stage E
+                reached{' '}
+                <strong>{calibration.worstResidual.toFixed(3)}σ</strong> on its own draws;
+                the panel below re-measures on a{' '}
+                <strong>held-out</strong> seed sequence and reads{' '}
+                <strong className={worst < 0.25 ? 'ok' : 'bad'}>{worst.toFixed(3)}σ</strong>
+                {worst >= 0.25 && <> — §6.7 wants &lt; 0.25, so this profile does not meet it</>}.
+                The first number is in-sample and always the kinder of the two; the second is
+                the one to quote.
+              </>
+            ) : (
+              <>
+                <code>theta = 1</code> — this profile is <strong>fitted but not
+                calibrated</strong>, so the residuals below are what the generator does
+                before Stage E, not after. Run Calibrate, or{' '}
+                <code>npm run calibrate</code> offline.
+              </>
+            )}
+            {loaded.warnings.length > 0 && (
+              <ul style={{ margin: '8px 0 0', paddingLeft: 18 }}>
+                {loaded.warnings.map((w) => (
+                  <li key={w} className="note">
+                    {w}
+                  </li>
+                ))}
+              </ul>
+            )}
+            {loaded.traceCount < RECOMMENDED_TRACES && (
+              <p className="note" style={{ margin: '8px 0 0' }}>
+                Captured motion is biometric data (§0) — this file was read in the page and
+                never uploaded.
+              </p>
+            )}
+          </div>
+        )}
+
+        {calibration?.state === 'running' && (
+          <p className="note" style={{ marginTop: 10 }}>
+            Stage E, iteration {calibration.iteration}
+            {calibration.loss !== null && <> · loss {calibration.loss.toFixed(4)}</>} — runs in
+            a worker, so this page stays live. Tens of seconds is normal.
+          </p>
+        )}
+        {calibration?.state === 'error' && (
+          <div className="banner" style={{ marginTop: 10 }}>
+            <strong>Calibration failed.</strong> {calibration.message}
+          </div>
+        )}
       </div>
 
       <div className="grid2">

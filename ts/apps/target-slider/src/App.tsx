@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { AgentPanel, GestureStats } from '@pie/ui';
 import {
   DETECTOR_VERSION,
   evaluate,
@@ -27,6 +28,14 @@ export function App(): JSX.Element {
 
   const [left, setLeft] = useState(HANDLE_INSET);
   const [state, setState] = useState<DetectorState>(IDLE_STATE);
+  /**
+   * The finished gesture, for the stats panel.
+   *
+   * Separate from `eventsRef` because that ref is mutated during the drag and
+   * cleared on the next pointerdown; React would not re-render from it, and by
+   * the time you looked it would already belong to the following gesture.
+   */
+  const [lastGesture, setLastGesture] = useState<DetectorSample[]>([]);
 
   const maxX = useCallback(() => {
     const track = trackRef.current;
@@ -40,6 +49,7 @@ export function App(): JSX.Element {
     draggingRef.current = false;
     setLeft(HANDLE_INSET);
     setState(IDLE_STATE);
+    setLastGesture([]);
   }, []);
 
   /**
@@ -90,6 +100,7 @@ export function App(): JSX.Element {
       const zone = 64;
       const reached = !!handle && handle.offsetLeft >= maxX() - zone;
       setState(evaluate(eventsRef.current, reached));
+      setLastGesture(eventsRef.current.slice());
     };
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
@@ -163,8 +174,19 @@ export function App(): JSX.Element {
           <tbody>
             {state.rules.length === 0 ? (
               <tr>
-                <td colSpan={3} className="note">
-                  drag the handle into the green zone
+                {/*
+                  Two very different situations produce an empty feature table,
+                  and calling both "have another go" is how the interesting one
+                  gets missed: the gesture may simply not have happened yet, or
+                  it may have reached the zone and been too sparse to score.
+                */}
+                <td colSpan={3} className={state.reached ? 'bad' : 'note'}>
+                  {state.reached
+                    ? 'Reached the zone, but the drag carried too few pointer events for the ' +
+                      'detector to extract any features — so it was never scored. Note the ' +
+                      'consequence: the verdict is "undetermined" and nothing was flagged, ' +
+                      'which is not the same as having looked human.'
+                    : 'drag the handle into the green zone'}
                 </td>
               </tr>
             ) : (
@@ -190,6 +212,9 @@ export function App(): JSX.Element {
           computed from the pointer events this page observed — nothing else.
         </p>
       </div>
+
+      <GestureStats samples={lastGesture} what="drag" />
+      <AgentPanel target="slider" />
     </main>
   );
 }

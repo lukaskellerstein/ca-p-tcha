@@ -26,3 +26,8 @@ __pycache__/
 *.pyc
 
 .playwright-mcp
+
+# Per-machine Claude Code overrides — which MCP servers are enabled, output
+# style. The shared config is .claude/settings.json, which IS committed. Path is
+# anchored for the same reason /reports/ is.
+/.claude/settings.local.json

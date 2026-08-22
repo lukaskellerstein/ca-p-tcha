@@ -34,3 +34,40 @@
 #handle:active { cursor: grabbing; }
 progress { width: 100%; height: 8px; margin: 14px 0 4px; }
 .mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+
+.modes { margin-bottom: 6px; }
+.modes .badge {
+  display: inline-block;
+  margin-left: 8px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: rgba(127, 127, 127, 0.25);
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+}
+
+/* The click surface. Tiles are deliberately small: a large target is acquired
+   without a correction, and the corrective submovement is most of what
+   distinguishes a human approach from a straight line. */
+#grid {
+  display: grid;
+  gap: 10px;
+  touch-action: none;
+  user-select: none;
+}
+#grid .tile {
+  height: 74px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted, #8a8a8a);
+  font-family: var(--mono);
+  font-size: 13px;
+  cursor: pointer;
+}
+#grid .tile.target {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+  font-weight: 600;
+}

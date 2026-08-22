@@ -79,6 +79,24 @@ http://localhost:4700/capture/    capture studio
 http://localhost:4700/explorer/   profile explorer
 ```
 
+The apps are static files; the agent buttons on a challenge page are not.
+`--with-cdp` opens a Chromium with a DevTools port alongside the server, and a
+run started from a page in *that* browser drives **that tab** — pointer and all —
+instead of opening a window beside it:
+
+```bash
+npm run serve -- --with-cdp    # the same server, plus a CDP-reachable browser
+```
+
+Press **`b`** in that terminal to open or reopen the browser at any time. The key
+exists because losing the window is otherwise unrecoverable: a Chromium whose
+last tab closes does not exit, it keeps running windowless while still holding
+the DevTools port, and a restart cannot take that port back either — the second
+Chromium fails to bind IPv4, quietly binds `[::1]` instead, and runs then land in
+whichever of the two the resolver picks. `b` adopts whatever is on the port and
+gives it a window back; `npm run browser` adopts it too rather than starting a
+rival.
+
 For hot-reload development of one app, run its own vite dev server instead. These
 are separate processes: nothing listens on 4701-4704 unless you start one, and
 they are an alternative to `npm run serve`, not a part of it.
@@ -430,7 +448,7 @@ limitation found by a reviewer is not.
 | `PIE_CDP` | `1` | `0` to dispatch via `page.mouse` instead. |
 | `PIE_HEADLESS` | `1` | `0` to watch the browser. |
 | `PIE_PORT` | `4700` | Server port for `scripts/serve.ts`. `0` binds a free one and prints it. |
-| `PIE_CDP_PORT` | `4709` | DevTools port for `scripts/launch-browser.ts`. |
+| `PIE_CDP_PORT` | `4709` | DevTools port for `scripts/launch-browser.ts` and `npm run serve -- --with-cdp`. |
 | `PIE_CDP_ENDPOINT` | `http://localhost:4709` | Browser the MCP servers attach to. |
 | `PIE_OUT_DIR` | `reports` | Where the lab writes its report and trial log. |
 
