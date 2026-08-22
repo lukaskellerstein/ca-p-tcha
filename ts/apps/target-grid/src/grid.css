@@ -1,0 +1,72 @@
+.prompt {
+  margin: 0 0 12px;
+  font-size: 15px;
+}
+.cells {
+  display: grid;
+  gap: 8px;
+  /* Sized so a 3x3 grid of 116 px cells plus the verify row fits a laptop
+     viewport. The adapter refuses to aim at anything below the fold, so a grid
+     that overflows does not misbehave subtly — it stops the run. */
+  width: max-content;
+  touch-action: none;
+  user-select: none;
+}
+.cell {
+  position: relative;
+  border-radius: 8px;
+  border: 3px solid var(--line);
+  overflow: hidden;
+  line-height: 0;
+  cursor: pointer;
+  transition: border-color 0.1s, transform 0.1s;
+}
+.cell:hover {
+  border-color: #8ab4ff;
+}
+
+/*
+  A selected tile has to be unmistakable at a glance.
+  
+  A thin accent border was not: on a dark, cluttered, procedurally drawn tile it
+  disappeared into the artwork, and the one thing a person must be able to read
+  off this page instantly is WHICH tiles they picked. Four cues that do not rely
+  on noticing a hairline: the tile shrinks slightly out of the grid, the whole
+  image is tinted, the border goes solid accent, and a check mark is drawn in
+  the corner.
+*/
+.cell.picked {
+  border-color: var(--accent);
+  transform: scale(0.94);
+  box-shadow: 0 0 0 3px rgba(45, 91, 215, 0.55), 0 4px 12px rgba(0, 0, 0, 0.45);
+}
+.cell.picked::after {
+  content: '✓';
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: var(--accent);
+  color: #fff;
+  font: 700 16px/26px ui-sans-serif, system-ui, sans-serif;
+  text-align: center;
+  line-height: 26px;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
+}
+/* A wash over the artwork, so the tile reads as "chosen" even in a thumbnail. */
+.cell.picked::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: rgba(45, 91, 215, 0.28);
+  z-index: 1;
+}
+.cell canvas {
+  display: block;
+}
+.mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+.pass { color: var(--ok); }
+.fail { color: var(--bad); }
+.undetermined { color: var(--muted); }

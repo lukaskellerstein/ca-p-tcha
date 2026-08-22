@@ -1,0 +1,103 @@
+/**
+ * The rotation detector's own tests.
+ *
+ * `radial_deviation` is the one to watch: it is the assertion behind the
+ * curvature-constrained path (spec 03 §4.2), and it was written before that
+ * geometry existed. A chord-cutting turn must be caught by it, or the engine
+ * work it justifies cannot be said to have been verified by anything.
+ */
+
+import { describe, expect, it } from 'vitest';
+import { evaluate, extractFeatures, REJECT_AT, type AngleSample } from './detector.js';
+
+const R = 100;
+
+/** A hand on a knob: stays on the arc, varies its speed, overshoots and returns. */
+function onArc(sweep = -1.6): AngleSample[] {
+  const out: AngleSample[] = [];
+  const n = 60;
+  const overshoot = sweep * 1.08;
+  for (let i = 0; i <= n; i++) {
+    const f = i / n;
+    const s = 10 * f ** 3 - 15 * f ** 4 + 6 * f ** 5;
+    out.push({
+      angle: -Math.PI / 2 + overshoot * s,
+      // A finger wanders a couple of px off the ring; it does not cross the dial.
+      radius: R + Math.sin(i / 4) * 2.5,
+      t: i * 8,
+    });
+  }
+  // Back off the overshoot.
+  for (let i = 1; i <= 10; i++) {
+    out.push({
+      angle: -Math.PI / 2 + overshoot - (overshoot - sweep) * (i / 10),
+      radius: R + Math.sin(i / 3) * 2,
+      t: (n + i) * 8,
+    });
+  }
+  return out;
+}
+
+/** A chord: straight from the knob's start to its end, across the middle. */
+function acrossTheChord(sweep = -1.6): AngleSample[] {
+  const from = -Math.PI / 2;
+  const to = from + sweep;
+  const a = { x: R * Math.cos(from), y: R * Math.sin(from) };
+  const b = { x: R * Math.cos(to), y: R * Math.sin(to) };
+  const out: AngleSample[] = [];
+  const n = 30;
+  let unwrapped = from;
+  let prevRaw = from;
+  for (let i = 0; i <= n; i++) {
+    const f = i / n;
+    const x = a.x + (b.x - a.x) * f;
+    const y = a.y + (b.y - a.y) * f;
+    const raw = Math.atan2(y, x);
+    let d = raw - prevRaw;
+    while (d > Math.PI) d -= 2 * Math.PI;
+    while (d < -Math.PI) d += 2 * Math.PI;
+    unwrapped += d;
+    prevRaw = raw;
+    out.push({ angle: unwrapped, radius: Math.hypot(x, y), t: i * 16 });
+  }
+  return out;
+}
+
+describe('rotate detector', () => {
+  it('flags a turn delivered as a chord across the dial — the negative control', () => {
+    const f = extractFeatures(acrossTheChord(), R, 0.5, 3);
+    const state = evaluate(f, true);
+
+    // The pointer has to leave the ring to cut the chord; that is the whole tell.
+    expect(f?.radial_deviation).toBeGreaterThan(0.12);
+    expect(state.flagged).toBe(true);
+    expect(state.score).toBeGreaterThanOrEqual(REJECT_AT);
+
+    const fired = state.rules.filter((r) => r.penalty > 0.5).map((r) => r.name);
+    expect(fired).toContain('radial_deviation');
+    expect(fired).toContain('monotonicity');
+  });
+
+  it('accepts a turn that followed the arc, overshot and came back', () => {
+    const f = extractFeatures(onArc(), R, -1.2, 180);
+    const state = evaluate(f, true);
+
+    expect(f?.radial_deviation).toBeLessThan(0.06);
+    expect(f?.angular_reversals).toBeGreaterThanOrEqual(1);
+    expect(state.score).toBeLessThan(REJECT_AT);
+    expect(state.solved).toBe(true);
+  });
+
+  it('unwraps the angle rather than reading the atan2 cut as a reversal', () => {
+    // A turn through the -π/π boundary is one continuous motion; a detector that
+    // read raw atan2 would see a 2π jump and report both a reversal and an
+    // impossible angular velocity.
+    const f = extractFeatures(acrossTheChord(-3.0), R, 0, 3);
+    expect(f?.angular_reversals).toBeLessThan(3);
+  });
+
+  it('scores nothing from a turn too short to describe', () => {
+    expect(extractFeatures([{ angle: 0, radius: R, t: 0 }], R, 0, 0)).toBeNull();
+    expect(evaluate(null, true).verdict).toBe('undetermined');
+  });
+});

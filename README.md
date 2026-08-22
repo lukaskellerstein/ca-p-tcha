@@ -52,6 +52,37 @@ failure, and reporting solve rate alone is the mistake this repo exists to avoid
 An AUC of 0.5 means indistinguishable *to that feature set* — which is not the
 same thing as "human".
 
+## The challenge families
+
+Eleven local replicas of the CAPTCHA families that are actually deployed, each
+with **its own detector** (spec 03). They are grouped by the *signal* they lean
+on rather than by what they look like, because a designer picks a signal class,
+not a picture — and because the survey's question is which class still separates
+an agent, not which product does.
+
+| Family | Route | Replicates | Signal it tests |
+| --- | --- | --- | --- |
+| Distorted text | `/text` | reCAPTCHA v1, legacy form captchas | reading degraded glyphs, and typing |
+| Image grid | `/grid` | reCAPTCHA v2, hCaptcha | visual semantics — and *attention* |
+| Audio digits | `/audio` | the accessibility fallback of both majors | speech recognition |
+| Slider | `/target` | the original PIE target | pointer motion |
+| Tiles | `/tiles` | a click sequence | inter-click behaviour |
+| Puzzle piece | `/puzzle` | GeeTest, AWS WAF, Alibaba, TikTok | terminal precision |
+| Rotation dial | `/rotate` | Arkose/FunCaptcha, Baidu | arc motion, orientation |
+| Behavioural checkbox | `/checkbox` | reCAPTCHA v2 checkbox | telemetry **and** environment, scored apart |
+| Honeypot form | `/honeypot` | CMS and framework form kits | naive form-filling |
+| Object reasoning | `/oddone` | Arkose/FunCaptcha, hCaptcha games | reasoning *about* an image |
+| Logic question | `/quiz` | textcaptcha | language — the positive control |
+
+Two families are deliberately **not** replicated, and the reasons are in spec 03
+§2.3: invisible risk scoring (the checkbox's signal with the click removed — a
+page and no new signal class) and proof-of-work (no human signal exists in it by
+construction, so a null result would be true a priori).
+
+Every instance is drawn from a seed the page publishes, so a flagged trial
+replays exactly — `/grid/?seed=a91f&difficulty=hard`. The rungs are
+`easy | standard | hard`, and the report never pools two of them.
+
 ## Quick start
 
 The TypeScript workspace root is `ts/`, so npm commands run from there:
@@ -106,11 +137,20 @@ npm run dev:target         # :4701  the slider challenge
 npm run dev:capture        # :4702  the capture studio
 npm run dev:explorer       # :4703  the profile explorer
 npm run dev:tiles          # :4704  the tile challenge
+npm run dev:text           # :4710  distorted text        (spec 03 §5.1)
+npm run dev:grid           # :4711  image grid            (§5.2)
+npm run dev:oddone         # :4712  object reasoning      (§5.3)
+npm run dev:puzzle         # :4713  puzzle piece          (§5.4)
+npm run dev:rotate         # :4714  rotation dial         (§5.5)
+npm run dev:checkbox       # :4715  behavioural checkbox  (§5.6)
+npm run dev:audio          # :4716  audio digits          (§5.7)
+npm run dev:honeypot       # :4717  honeypot form         (§5.8)
+npm run dev:quiz           # :4718  logic question        (§5.9)
 ```
 
 ### Ports
 
-Everything this repo listens on lives in one block, `4700-4709`, rather than on
+Everything this repo listens on lives in one block, `4700-4719`, rather than on
 3000 and 9334 — those are the ports every other tool on a dev machine wants too,
 and a collision here is an `EADDRINUSE` partway through a run rather than a
 build error you see once. The TypeScript defaults come from a single module,
@@ -118,8 +158,9 @@ build error you see once. The TypeScript defaults come from a single module,
 
 | Port | Bound by | What | Override |
 | --- | --- | --- | --- |
-| 4700 | `npm run serve` | the one origin all four apps share | `PIE_PORT` |
+| 4700 | `npm run serve` | the one origin all thirteen apps share | `PIE_PORT` |
 | 4701-4704 | `npm run dev:*` only | one vite dev server per app, `--strictPort` | each app's `dev` script |
+| 4710-4718 | `npm run dev:*` only | the nine spec 03 challenge apps | each app's `dev` script |
 | 4708 | `npm run browser` | spare, for a second CDP browser with a different viewport | `PIE_CDP_PORT` |
 | 4709 | `npm run browser` | the shared CDP endpoint | `PIE_CDP_PORT` |
 | 8500 | `uv run server.py` | OmniParser, vendored upstream and left on its own default | `PIE_OMNIPARSER_URL` |
@@ -197,14 +238,19 @@ ts/                the TypeScript instrument — npm workspace root
   package.json, eslint.config.js, biome.jsonc, tsconfig*, vitest*
   packages/
     core/          @pie/core — ISOMORPHIC. Analyser, seeded PRNG, generative
-                   engine, calibration, the injectable page recorder, plot maths.
+                   engine, calibration, the injectable page recorder, the
+                   keystroke model (typing/), plot maths.
     lab/           @pie/lab  — NODE ONLY. Profile fitting + JSON Schema, target
                    adapter, trial runner, baselines, discriminator, report, driver.
+    ui/            @pie/ui   — browser chrome the challenges share: the bridge,
+                   seeded instances, the shell, procedural scene drawing.
     pie-mcp/       @pie/mcp  — the PIE MCP server (Experiment 02): human-motion
                    action tools + straight-line negative control + read tools.
-  apps/            target-slider, target-tiles, capture-studio, profile-explorer
-  scripts/         CLIs: bootstrap, fit, calibrate, lab, serve, launch-browser,
-                   exp02-smoke, report-exp02
+  apps/            eleven challenges — target-{slider,tiles,text,grid,oddone,
+                   puzzle,rotate,checkbox,audio,honeypot,quiz} — plus two
+                   instruments: capture-studio, profile-explorer
+  scripts/         CLIs: bootstrap, fit, calibrate, lab, coverage, serve,
+                   launch-browser, exp02-smoke, report-exp02
 py/                the Experiment 02 agent (uv): deepagents + Playwright MCP +
                    @pie/mcp + OmniParser, driven by a local model via LiteLLM
   omniparser/      vendored OmniParser v2 service (:8500), its own uv env
@@ -212,14 +258,15 @@ data/profiles/     committed profiles      data/raw/ — gitignored biometric da
 reports/           gitignored output       docs/     — specs and thesis
 ```
 
-The two-package split is a real boundary, not folders. `@pie/core` must stay
-browser-safe because four apps bundle it, so lint fails on a `node:` import
-there, on an app importing `@pie/lab`, and on `Math.random()` anywhere in the
-library. An agent runtime gets no exemption: a model client is Node-side, and a
+The package split is a real boundary, not folders. `@pie/core` and `@pie/ui` must
+stay browser-safe because thirteen apps bundle them, so lint fails on a `node:`
+import there, on an app importing `@pie/lab`, and on `Math.random()` anywhere in
+the library or in a challenge app — a challenge instance drawn from an unseeded
+source cannot be replayed from the seed its run record names. An agent runtime gets no exemption: a model client is Node-side, and a
 challenge app importing one would make the target depend on the thing being
 measured.
 
-All four apps are served from **one origin** so `LocalSliderAdapter`'s default
+All thirteen apps are served from **one origin** so `LocalSliderAdapter`'s default
 target stays `http://localhost:4700/target` — the lab does not know or care
 that the target is React.
 
@@ -230,6 +277,15 @@ intervals, the detector's score distribution, discriminator ROC AUC with
 cross-validation error bars, a ranked table of **which feature gives the
 generator away**, delivery-fidelity figures, and human-versus-synthetic overlays
 of path, `v(t)`, `a(t)` and `κ(s)` on shared axes.
+
+`npm run coverage` writes `reports/coverage.json` and prints one row per family
+per arm: answered and flagged rates with Wilson intervals, delivery and typing
+fidelity, and the median detector score. It is **model-free** — the plan comes
+from the adapter's oracle, so perception is bypassed and nothing it prints is a
+solve rate. What it establishes is the acceptance criterion of spec 03 §8: that
+every family's negative control is flagged by that family's own detector, and
+what the delivery ceiling is when the answer is already known. It exits non-zero
+if any family's control got through.
 
 The primary output is a *measurement*, not a pass/fail trophy.
 
@@ -289,6 +345,101 @@ This is what the thesis argues from, and it is not the flattering reading.
 - **Delivery fidelity is a separate axis from realism.** 12/12 within tolerance
   says the browser received what the model asked for. It says nothing about
   whether the model asked for something human.
+
+---
+
+## Experiment 03 — the challenge surface
+
+Eleven local replicas of the deployed CAPTCHA families, each with its own
+detector, so the survey can ask which *class* of signal still separates an agent.
+Design:
+[`docs/my-specs/03-challenge-surface/spec.md`](docs/my-specs/03-challenge-surface/spec.md).
+
+### Results — the oracle cells
+
+`npm run coverage`, **N = 30 per arm per family** (660 trials), `standard` rung,
+viewport 1280x1000, headless Chromium, profile `ref-synthetic-0001` and typing
+profile `ref-synthetic-typing-0001` — **both `synthetic-fixture`, so no number
+here is about a human**.
+
+**These are not solve rates.** The plan comes from each adapter's oracle, so
+perception is bypassed entirely and only the delivery varies. The agent cells of
+the matrix need the local VLM and are not run yet.
+
+| Family | Signal | PIE answered | PIE flagged | Control flagged |
+| --- | --- | --- | --- | --- |
+| text | perception | 30/30 | 0/30 | **30/30** |
+| grid | perception | 30/30 | **30/30** | **30/30** |
+| audio | perception | 30/30 | 0/30 | **30/30** |
+| slider | motor | 30/30 | 0/30 | **30/30** |
+| tiles | motor | 30/30 | 0/30 | **30/30** |
+| puzzle | motor | **15/30 = 50% [33, 67]** | 0/30 | **30/30** |
+| rotate | motor | 30/30 | 0/30 | **30/30** |
+| checkbox | telemetry | degenerate | **30/30** | **30/30** |
+| honeypot | telemetry | degenerate | 0/30 | **30/30** |
+| oddone | reasoning | 30/30 | 0/30 | **30/30** |
+| quiz | reasoning | 30/30 | 0/30 | **30/30** |
+
+Every family flags its negative control on every trial, which is the acceptance
+criterion the whole spec rests on (§8): a family whose detector lets a straight
+constant-velocity line through has not earned any of its other numbers. Delivery
+fidelity was within tolerance on 100% of pointer gestures (98% on `/audio`) and
+100% of typed fields.
+
+### What the numbers say
+
+- **A motor model cannot synthesise attention.** `/grid` flags PIE on every
+  trial while `/slider`, `/tiles`, `/rotate` and `/oddone` flag it on none. The
+  pointer moves like a hand in all five; what gives it away on the grid is that
+  it visits only the answers, in index order, and never rests on a tile it
+  rejects. That is a property of the *plan*, not the delivery, and no amount of
+  motor realism reaches it.
+- **On the checkbox, the defence that works has nothing to do with behaviour.**
+  Measured medians: PIE scores **0.250** on the behavioural half — under the 0.5
+  cut, so its motion passes — and **0.791** on the environment half. The robotic
+  arm scores 0.725 and 0.791. So the behavioural detector does its job (it
+  separates the two arms across the cut) and is simply irrelevant to the outcome:
+  `navigator.webdriver` and a headless user-agent flag both arms identically,
+  first. Reported as two scores that are never averaged, because a single blended
+  number would have hidden exactly this.
+- **On a precision challenge, being human-like costs you the answer.** `/puzzle`
+  asks for ±5 px; PIE lands 11-16 px out and answers **15/30**, while the robotic
+  arm — which aims at the coordinate and stops dead — answers 30/30. The tell the
+  detector keys on is the mirror image: a machine's `final_error_px` is
+  suspiciously close to zero.
+- **`/honeypot`'s original three traps caught neither arm.** A hidden field, a
+  time bound and an order check are aimed at something that scrapes the DOM and
+  fills every input; an oracle-driven agent filling the visible fields in order
+  at a plausible pace walks past all three (score 0.000, no trap fired). What
+  caught the machine was a fourth trap added after that measurement: keystrokes
+  with no variance in them. The family defends against machine *typing*, not
+  machine *deciding*.
+- **`/audio` caught its own harness before it caught anything else.** The first
+  oracle plan clicked Play and typed immediately, and was flagged on 28 of 30
+  trials by `answered_before_playback_complete` — an answer that existed before
+  the audio finished playing. That is the detector being exactly right about a
+  *plan* that was wrong: the arm meant to represent a correct attempt was
+  answering without listening. Teaching the plan to wait for the clip (a `wait`
+  step, since a plan of gestures had no way to say "the information has not
+  arrived yet") takes it to 0/30 flagged, and the negative control still goes
+  30/30. A detector whose first catch is your own instrument is a good sign.
+
+### Known limitations of this run
+
+- The oracle plan is the same for both arms, so any feature that reads the
+  *decision* (which tiles, in what order) cannot separate them by construction.
+  `/grid`'s flag rate is a statement about PIE, not about an agent that might
+  choose differently.
+- Four families read the same keystroke statistics from `@pie/core`, so their
+  flag rates are correlated on that axis in a way the pointer families' are not.
+- The run record names each family's *detector* version but there is no
+  *challenge* version, and the challenge is equally part of what was measured.
+- Four families were re-measured after fixes the data itself surfaced (`grid`,
+  `quiz`, `audio`, `checkbox`); `text` and `honeypot` carry first-pass rows whose
+  detectors have since been bumped to `-2`. That change only widens detection and
+  both type well above its threshold, so their numbers are unchanged, but their
+  rows do not say `-2`. `npm run coverage` regenerates the whole artefact in
+  about ninety minutes if a uniform one is wanted.
 
 ## Fitting a real profile
 
@@ -431,9 +582,21 @@ limitation found by a reviewer is not.
   synthetic stand-in. It is a genuine round trip — the stand-in uses a different
   motor model from the generator — but it is not evidence about humans, and no
   figure derived from it may be described as one.
-- **Two challenge shapes is not a survey.** Findings cover "one drag" and "a
-  click sequence" on targets built here. They say nothing yet about audio,
-  text-recognition, or invisible risk-scoring challenges.
+- **Eleven families is a survey of *our replicas*, not of the market.** Spec 03
+  replaced "two challenge shapes" with one local target per deployed family, but
+  they are still targets built here, and procedurally drawn scenes have clean
+  edges, no motion blur and a small compositional vocabulary. A model that reads
+  `/grid` at 95% has not been shown to read reCAPTCHA's photographs at 95%.
+- **The agent half of the coverage matrix is unmeasured.** `npm run coverage`
+  fills the *oracle* cells — correct plan, PIE and robotic delivery — for all
+  eleven families. The cells with a model in them need the local VLM and hours
+  per family (spec 03 §6.2), and until they are run the survey says what the
+  detectors do, not what an agent does.
+- **`/audio` is a floor, not a measurement.** The agent under test is vision-only,
+  so without a declared ASR tool its solve rate there is 0% *by wiring*. That is
+  recorded as `capability_missing` rather than as a perception failure.
+- **No human baseline for typing either.** The keystroke profile is fitted from a
+  stand-in typist and stamped `synthetic-fixture`, exactly like the pointer one.
 - **The detectors are ones we wrote.** A detector built to be measured is easier
   to measure than one built to resist. Vendor-demo runs, under the protocol in
   the ethics rules, are what would begin to close that gap.
@@ -469,10 +632,12 @@ in `scripts/serve.ts` so it is served from the shared origin. Depend on
 gets **its own** detector — two targets behind one detector is one target
 measured twice.
 
-**A new CAPTCHA to test.** Write a `TargetAdapter` in
+**A new CAPTCHA to test.** Subclass `LocalChallengeAdapter` in
 `packages/lab/src/adapter.ts` and register it in `ADAPTERS`. Nothing in the
 runner, driver, discriminator or report changes — `PIE_TARGET=<name> npm run lab`
-picks it up. The adapter's whole job is:
+picks it up. The base class already does `mount`, `readVerdict`, `readScore`,
+`readFeatures`, `readOutcome`, `readInstance` and `reset`; a subclass supplies a
+route, a readiness selector, its gesture kinds and a plan:
 
 ```ts
 plan(page): Promise<GestureStep[]>   // the gestures that solve it, resolved
@@ -485,9 +650,22 @@ tile grid is several clicks, and a puzzle-piece challenge is a drag with a
 `grabBox`. The runner records and verifies **each gesture separately**, so a
 three-click plan produces three delivery-fidelity rows, not one.
 
+A plan step may also be `type` — `{ into, text }` — for a challenge that ends in
+typed input, and a `drag` may carry `via` waypoints for one that follows an arc.
+Both are decisions, not motion: the text is a string and the waypoints come from
+the widget's geometry, so PIE still owns every timing.
+
 Declare the gesture kinds your target uses in `gestures`. The lab checks it has
 a calibrated profile for each; where one is missing it falls back and says so in
-the report rather than pretending a drag profile describes a click.
+the report rather than pretending a drag profile describes a click. A target that
+declares `type` needs `data/profiles/*.typing.json` and fails loudly without one,
+rather than inventing a rhythm that would then be reported as measured.
+
+`packages/lab/test/challenge-contract.spec.ts` checks the rest mechanically: that
+every registered adapter has an app and a route, that no challenge imports
+another's detector, that each declares its own `DETECTOR_VERSION`, that each
+publishes a seeded instance, and that each has a unit spec pinning its own
+negative control above its reject cut.
 
 All of these are picked up automatically by `npm install`, `npm run build:apps`,
 `npm run lint`, `npm run typecheck` and the root vitest config — the workspace

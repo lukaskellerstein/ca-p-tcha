@@ -1,0 +1,46 @@
+.question {
+  font-size: 18px;
+  margin: 0 0 16px;
+}
+/*
+  Fixed width, not min-width.
+
+  With `min-width` the field grows as it is typed into, and everything to its
+  right moves — including the submit button, whose coordinates the plan resolved
+  BEFORE the typing began. The click then lands next to the button and the trial
+  comes back "undetermined" with nothing to point at. Measured: 1 audio trial in
+  3 lost this way. A challenge whose controls move while you answer it is a bad
+  challenge quite apart from the harness.
+*/
+input {
+  font: inherit;
+  padding: 9px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  color: inherit;
+  width: 18ch;
+}
+input:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+.pass { color: var(--ok); }
+.fail { color: var(--bad); }
+.undetermined { color: var(--muted); }
+
+/*
+  A fixed width on the Play button, for the same reason the field has one.
+
+  Its label changes as the clip plays — "Play" then "Playing…" then "Play
+  again" — and each change reflows the row, moving the field and the Submit
+  button several pixels to the right. The plan resolved those coordinates before
+  the first click, so the later ones land beside their targets. Measured: 10
+  audio trials in 30 answered nothing at all this way, and the failure looks
+  exactly like a challenge that was not solved.
+*/
+#play {
+  width: 11ch;
+  text-align: center;
+}

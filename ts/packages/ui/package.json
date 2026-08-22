@@ -7,6 +7,9 @@
   "exports": {
     ".": "./src/index.ts"
   },
+  "dependencies": {
+    "@pie/core": "*"
+  },
   "peerDependencies": {
     "react": "^18.3.1"
   }

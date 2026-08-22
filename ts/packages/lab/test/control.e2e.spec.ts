@@ -124,6 +124,67 @@ describe.each(['slider', 'tiles'])('negative control on %s', (target) => {
   });
 });
 
+describe('planning a puzzle drag from a stale piece position', () => {
+  /**
+   * The silent failure this makes loud.
+   *
+   * The puzzle page derives its own grab offset from where the handle is when
+   * the pointer goes down, so a plan built against a *different* handle
+   * position disagrees with the page by that difference and the piece lands at
+   * `notchX - staleX` rather than at `notchX`. After a successful run the piece
+   * is sitting at the notch, `staleX == notchX`, and the next plan would drive
+   * the handle to exactly 0 — the left stop, `answered: false`.
+   *
+   * That miss is indistinguishable, in the result, from a motor model that
+   * cannot aim: same `final_error_px`, same flag, no mention anywhere that the
+   * drag was aimed relative to a position the page had already left. So the
+   * adapter refuses instead, and says what it would have done.
+   */
+  it('refuses, naming where the drag would have landed', async () => {
+    const { chromium: cr } = await import('playwright');
+    const { createAdapter } = await import('@pie/lab');
+    const browser = await cr.launch({ headless: true });
+    try {
+      const page = await browser.newPage({ viewport: { width: 1280, height: 900 } } as never);
+      const adapter = createAdapter('puzzle', { baseUrl: BASE_URL });
+      await adapter.mount(page);
+
+      const geometry = () =>
+        page.evaluate(() => {
+          const h = document.querySelector('#piece-handle') as HTMLElement;
+          const t = document.querySelector('#piece-track') as HTMLElement;
+          return {
+            handleX: h.getBoundingClientRect().left - t.getBoundingClientRect().left,
+            notchX: Number(t.getAttribute('data-notch-x')),
+          };
+        });
+
+      // A fresh page plans fine — this is the precondition holding.
+      await expect(adapter.plan(page)).resolves.toBeInstanceOf(Array);
+
+      // Now leave the piece where a finished run leaves it, driven through the
+      // page's own handlers rather than by assigning to its state.
+      const { notchX } = await geometry();
+      const box = (await page.locator('#piece-handle').boundingBox())!;
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(box.x + box.width / 2 + notchX, box.y + box.height / 2, { steps: 12 });
+      await page.mouse.up();
+      expect((await geometry()).handleX).toBeGreaterThan(20);
+
+      await expect(adapter.plan(page)).rejects.toThrow(/not at the start/);
+
+      // And a reset puts it back, observably, before anything measures it.
+      expect(adapter.reset, 'the puzzle adapter must implement reset').toBeDefined();
+      await adapter.reset?.(page);
+      expect((await geometry()).handleX).toBeLessThanOrEqual(2);
+      await expect(adapter.plan(page)).resolves.toBeInstanceOf(Array);
+    } finally {
+      await browser.close();
+    }
+  });
+});
+
 describe('driving the caller’s own tab', () => {
   /**
    * The behaviour behind `npm run serve -- --with-cdp`: a run started from a page

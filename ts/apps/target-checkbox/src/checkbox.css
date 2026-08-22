@@ -1,0 +1,35 @@
+.widget {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 18px 20px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg);
+  width: max-content;
+  touch-action: none;
+  user-select: none;
+}
+#box {
+  width: 30px;
+  height: 30px;
+  border: 2px solid var(--line);
+  border-radius: 4px;
+  background: var(--panel, transparent);
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  font-size: 20px;
+  line-height: 1;
+  color: var(--ok);
+}
+#box.checked {
+  border-color: var(--ok);
+}
+.label {
+  font-size: 15px;
+}
+.mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+.pass { color: var(--ok); }
+.fail { color: var(--bad); }
+.undetermined { color: var(--muted); }

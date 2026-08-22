@@ -17,11 +17,11 @@
  */
 
 import { chromium, type Browser, type Page } from 'playwright';
-import { recorderSource } from '@pie/core';
-import type { CalibratedProfile, Point, Sample } from '@pie/core';
+import { keyRecorderSource, recorderSource } from '@pie/core';
+import type { CalibratedProfile, Point, Sample, TypingProfile } from '@pie/core';
 import { linearConstantVelocity } from './baselines.js';
 import { createAdapter, type Verdict } from './adapter.js';
-import { executePlan } from './runner.js';
+import { executePlan, type DeliveryFidelity } from './runner.js';
 import { PIEDriver } from './driver.js';
 import { DEFAULT_CDP_ENDPOINT, DEFAULT_TARGET_URL } from './ports.js';
 
@@ -74,9 +74,11 @@ async function findPageByClientId(browser: Browser, clientId: string): Promise<P
 
 export type ControlRunOptions = {
   arm: Arm;
-  /** Adapter name — `slider` or `tiles`. */
+  /** Adapter name — any key of `ADAPTERS`. */
   target: string;
   profile: CalibratedProfile;
+  /** Required only by the families that type (spec 03 §4.1). */
+  typing?: TypingProfile;
   baseUrl?: string;
   cdpEndpoint?: string;
   seed: string;
@@ -135,6 +137,28 @@ export type ControlRunResult = {
   features: Record<string, number> | null;
   /** Gestures delivered, and how many samples the page actually observed. */
   gestures: { label: string; delivered: number; intended: number }[];
+  /**
+   * The closed-loop delivery check (§8.2), one row per pointer gesture.
+   *
+   * `executePlan` has always computed this and this endpoint used to drop it on
+   * the floor, which made a gesture mangled in transit indistinguishable from a
+   * robotic one: the detector scored whatever arrived and the payload reported
+   * the verdict with nothing to say the motion was not the motion sent.
+   * Measured on `/puzzle`, a straight-line control that stalled in delivery
+   * reached the page with 16 near-stops in it and read as *decelerating into
+   * the gap* — silencing the one feature meant to catch it, and escaping.
+   */
+  delivery: DeliveryFidelity[];
+  /**
+   * Did every checked gesture land inside §8.5's tolerances?
+   *
+   * `null` when nothing was checked — the `robotic-pw` arm bypasses the driver,
+   * so there is no intended manifest to diff against, and a gesture shorter
+   * than eight samples cannot be compared either. Deliberately not `true`:
+   * "nothing was measured" must never read as "everything was fine", which is
+   * the same failure the `undetermined` verdict carries.
+   */
+  deliveryOk: boolean | null;
   /** Which browser ran it, so a surprising result can be traced to a surprising setup. */
   browser: 'shared-cdp' | 'launched';
   /**
@@ -170,6 +194,13 @@ async function acquireBrowser(
   endpoint: string,
   attachToShared: boolean,
   headless: boolean,
+  /**
+   * Did the caller ask for a specific tab?
+   *
+   * If it did, falling back to a browser of our own is not a degraded success —
+   * it is the wrong answer to the question asked. See the throw below.
+   */
+  wantsOwnTab: boolean,
 ): Promise<{ browser: Browser; kind: 'shared-cdp' | 'launched'; shared: boolean }> {
   if (attachToShared) {
     if (cached?.endpoint === endpoint && cached.browser.isConnected()) {
@@ -180,12 +211,32 @@ async function acquireBrowser(
       cached = { endpoint, browser };
       return { browser, kind: 'shared-cdp', shared: true };
     } catch {
-      // No shared browser. Fall through and start one of our own.
+      // No shared browser to attach to.
       cached = null;
+      if (wantsOwnTab) {
+        // REFUSE, rather than launch a private browser.
+        //
+        // The old behaviour here was the worst of both worlds: a headed Chromium
+        // opened, the gesture ran inside it, and the `finally` closed it again —
+        // so from the seat of the person who pressed the button, a window
+        // flashed open and vanished and the pointer they wanted to watch never
+        // moved in their tab. They asked to drive *this* page; the honest answer
+        // when that is impossible is to say so.
+        throw new Error(
+          `This tab is not in a browser I can reach over CDP (${endpoint}), so I cannot ` +
+            'drive it — and running the gesture in a browser of my own would hide the very ' +
+            'thing you pressed the button to watch.\n\n' +
+            'Start the server with `npm run serve -- --with-cdp` and open this challenge in ' +
+            'the Chromium it launches, or press `b` in that terminal to (re)open it. A ' +
+            'Chromium whose last tab was closed keeps holding the port without being ' +
+            'reachable, and `b` adopts it and gives it a window back.',
+        );
+      }
     }
   }
-  // Headed by default on purpose: the point of pressing the button is to watch
-  // the pointer move.
+  // No specific tab was asked for — a script, a curl, a plain `npm run serve`
+  // with no CDP browser at all. Headed by default on purpose: the point of
+  // running one of these is usually to watch the pointer move.
   const browser = await chromium.launch({ headless });
   return { browser, kind: 'launched', shared: false };
 }
@@ -199,7 +250,15 @@ async function acquireBrowser(
  */
 async function deliverPlaywrightNative(
   page: Page,
-  steps: readonly { kind: string; at?: Point; grab?: Point; to?: Point }[],
+  steps: readonly {
+    kind: string;
+    at?: Point;
+    grab?: Point;
+    to?: Point;
+    into?: Point;
+    text?: string;
+    ms?: number;
+  }[],
 ): Promise<void> {
   for (const step of steps) {
     if (step.kind === 'click' && step.at) {
@@ -213,16 +272,31 @@ async function deliverPlaywrightNative(
       await page.mouse.up();
     } else if (step.kind === 'move' && step.to) {
       await page.mouse.move(step.to.x, step.to.y);
+    } else if (step.kind === 'wait') {
+      await new Promise((r) => setTimeout(r, Math.max(0, step.ms ?? 0)));
+    } else if (step.kind === 'type' && step.into && step.text !== undefined) {
+      // The off-the-shelf way: click in, then let the driver type as fast as it
+      // can. No dwell, no flight structure, no corrections — which is the whole
+      // point of this arm.
+      await page.mouse.move(step.into.x, step.into.y);
+      await page.mouse.down();
+      await page.mouse.up();
+      await page.keyboard.type(step.text);
     }
   }
 }
 
-function driverFor(arm: Arm, profile: CalibratedProfile, seed: string): PIEDriver {
-  if (arm === 'pie') return new PIEDriver(profile, { cdp: true, seed });
+function driverFor(
+  arm: Arm,
+  profile: CalibratedProfile,
+  seed: string,
+  typing?: TypingProfile,
+): PIEDriver {
+  if (arm === 'pie') return new PIEDriver(profile, { cdp: true, seed, typing });
   // `robotic-line` reuses the driver so the *coordinates* are identical to the
   // pie arm's and only the path between them changes. Anything else would
   // confound the control with a different aim point.
-  const driver = new PIEDriver(profile, { cdp: true, naive: true, seed });
+  const driver = new PIEDriver(profile, { cdp: true, naive: true, seed, typing });
   driver.makeGesture = (from: Point, to: Point, s: string) => linearConstantVelocity(from, to, s);
   return driver;
 }
@@ -236,6 +310,7 @@ export async function runControlTrial(opts: ControlRunOptions): Promise<ControlR
     opts.cdpEndpoint ?? DEFAULT_CDP_ENDPOINT,
     opts.attachToShared ?? true,
     opts.headless ?? false,
+    Boolean(opts.attachToPageId),
   );
 
   // Prefer the tab the request came from. Only when there isn't one — no CDP,
@@ -268,9 +343,11 @@ export async function runControlTrial(opts: ControlRunOptions): Promise<ControlR
     // delivered-sample count comes back 0 — which reads as "the page saw
     // nothing" when it actually means "nobody was listening".
     await page.evaluate(recorderSource());
+    await page.evaluate(keyRecorderSource());
 
     const plan = await adapter.plan(page);
     const gestures: ControlRunResult['gestures'] = [];
+    let delivery: DeliveryFidelity[] = [];
 
     if (opts.arm === 'robotic-pw') {
       // Recorded by hand: this arm bypasses the driver, and the sample count is
@@ -290,8 +367,10 @@ export async function runControlTrial(opts: ControlRunOptions): Promise<ControlR
         });
       }
     } else {
-      const driver = driverFor(opts.arm, opts.profile, opts.seed);
-      const { intended, delivered } = await executePlan(page, driver, plan);
+      const driver = driverFor(opts.arm, opts.profile, opts.seed, opts.typing);
+      const run = await executePlan(page, driver, plan);
+      const { intended, delivered } = run;
+      delivery = run.delivery;
       for (const [i, step] of plan.entries()) {
         gestures.push({
           label: step.label ?? `${step.kind} ${i}`,
@@ -318,6 +397,8 @@ export async function runControlTrial(opts: ControlRunOptions): Promise<ControlR
       score: (await adapter.readScore?.(page)) ?? null,
       features: (await adapter.readFeatures?.(page)) ?? null,
       gestures,
+      delivery,
+      deliveryOk: delivery.length ? delivery.every((d) => d.within_tolerance) : null,
       browser: kind,
       page: attached ? 'attached' : 'new-tab',
       elapsedMs: Date.now() - startedAt,

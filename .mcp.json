@@ -2,7 +2,7 @@
   "mcpServers": {
     "playwright-ca-p-tcha": {
       "command": "npx",
-      "args": ["@playwright/mcp@latest", "--cdp-endpoint=http://localhost:4709"]
+      "args": ["@playwright/mcp@latest", "--browser", "chromium", "--isolated"]
     }
   }
 }

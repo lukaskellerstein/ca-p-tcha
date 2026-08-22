@@ -17,8 +17,16 @@
  *      latency does not accumulate.
  */
 
-import { Rng, generateManifest, randomSeed } from '@pie/core';
-import type { CalibratedProfile, Manifest, Point, GestureKind } from '@pie/core';
+import { Rng, generateManifest, generateTyping, randomSeed, roboticTyping } from '@pie/core';
+import type {
+  CalibratedProfile,
+  Manifest,
+  Point,
+  GestureKind,
+  TypedKey,
+  TypingManifest,
+  TypingProfile,
+} from '@pie/core';
 import type { CDPSession, Page } from 'playwright';
 
 /**
@@ -57,6 +65,15 @@ export type PIEDriverOptions = {
    * what makes it the baseline the lab must be able to catch.
    */
   naive?: boolean;
+  /**
+   * The keystroke profile (spec 03 §4.1).
+   *
+   * Optional because most targets never type. A target that does and is given
+   * no typing profile is a configuration error rather than something to paper
+   * over with a default: `typeInto` throws instead of inventing a rhythm, since
+   * an invented one would be reported as a measured human distribution.
+   */
+  typing?: TypingProfile;
 };
 
 /**
@@ -74,6 +91,14 @@ export type StepHooks = {
 export type DragOptions = StepHooks & {
   /** Skip mouse.down/up — just trace the path. */
   noButton?: boolean;
+  /** Waypoints the path must pass through (spec 03 §4.2). */
+  via?: readonly Point[];
+};
+
+/** Hooks bracketing a typed field, so the page's key recording covers it alone. */
+export type TypeOptions = StepHooks & {
+  /** Deliver at a fixed interval with no corrections — the negative control. */
+  robotic?: boolean;
 };
 
 /** Milliseconds; below this a scheduled wait is spun rather than timed out. */
@@ -89,6 +114,7 @@ export class PIEDriver {
   private readonly rng: Rng;
   private readonly useCdp: boolean;
   private readonly naive: boolean;
+  private readonly typing?: TypingProfile;
   private pos: Point;
   private cdpSession: CDPSession | null = null;
   private gestureIndex = 0;
@@ -102,6 +128,7 @@ export class PIEDriver {
     this.rng = new Rng(opts.seed ?? randomSeed());
     this.useCdp = opts.cdp ?? false;
     this.naive = opts.naive ?? false;
+    this.typing = opts.typing;
     this.pos = opts.startAt ?? { x: 0, y: 0 };
   }
 
@@ -188,15 +215,109 @@ export class PIEDriver {
     if (!opts.noButton) await this.mouseDown(page);
     await this.dwell();
 
-    const manifest = this.makeGesture(grab, to, this.nextSeed(), 'drag');
+    const manifest = this.makeGesture(grab, to, this.nextSeed(), 'drag', { via: opts.via });
 
     await opts.beforeGesture?.();
     await this.execute(page, manifest);
-    await opts.afterGesture?.();
 
+    // Pause, release, THEN stop the recorder.
+    //
+    // The hook is a `page.evaluate` round trip, and with it in the old position
+    // it sat between the last move and the button coming up — inside the very
+    // interval a page measures as "how long did they hold still before letting
+    // go". It cost ~60 ms, which is not a rounding error against a feature
+    // whose bound is 120: measured on `/puzzle`, the negative control's fixed
+    // 60 ms dwell reached the page as 114-124 ms and cleared the rule that
+    // exists to catch it, taking the control's flag rate to 0/20. The gap now
+    // contains the dwell and nothing else.
+    //
+    // Safe for the delivery check (§8.2) even though the recorder now also sees
+    // the pointerup: it is a stationary sample after the motion ends, and
+    // `compareDelivery` runs `trimToMovement` first, which drops it.
     await this.dwell();
     if (!opts.noButton) await this.mouseUp(page);
+    await opts.afterGesture?.();
     return manifest;
+  }
+
+  /**
+   * Focus a field and type `text` with human keystroke timing (spec 03 §4.1).
+   *
+   * The click that focuses the field is a gesture in its own right and is
+   * delivered as one; the hooks bracket the *typing* alone, because that is what
+   * the keystroke recorder is being asked to read back.
+   *
+   * Returns the typing manifest so the caller can diff intended against
+   * delivered — the same closed-loop rule the pointer side follows, and for the
+   * same reason: CDP delivery is not lossless, and a run that assumes it is
+   * measures the transport.
+   */
+  async typeInto(page: Page, at: Point, text: string, opts: TypeOptions = {}): Promise<TypingManifest> {
+    await this.moveTo(page, at);
+    await this.dwell();
+    await this.mouseDown(page);
+    await this.dwell();
+    await this.mouseUp(page);
+
+    const robotic = opts.robotic ?? this.naive;
+    if (!robotic && !this.typing) {
+      throw new Error(
+        'PIEDriver: this plan types, but no typing profile was supplied. Pass ' +
+          '`typing` (data/profiles/*.typing.json) or run the robotic arm. Inventing a ' +
+          'keystroke rhythm here would be reported as a measured human distribution.',
+      );
+    }
+
+    const manifest = robotic
+      ? roboticTyping(text)
+      : generateTyping(this.typing!, text, this.nextSeed());
+
+    await opts.beforeGesture?.();
+    await this.executeTyping(page, manifest);
+    await opts.afterGesture?.();
+    return manifest;
+  }
+
+  /** Dispatch a typing manifest, pacing against a fixed epoch as `execute` does. */
+  async executeTyping(page: Page, manifest: TypingManifest): Promise<void> {
+    if (manifest.keys.length === 0) return;
+    if (this.useCdp) await this.ensureCdp(page);
+
+    // Presses and releases interleave — a fast hand rolls one key over the
+    // next — so the two edges are merged into one ordered timeline rather than
+    // being emitted key by key. Doing it per key would serialise the rollover
+    // out of existence, which is one of the things a detector looks for.
+    type Edge = { at: number; key: string; down: boolean };
+    const edges: Edge[] = [];
+    for (const k of manifest.keys) {
+      edges.push({ at: k.downMs, key: k.key, down: true });
+      edges.push({ at: k.upMs, key: k.key, down: false });
+    }
+    edges.sort((a, b) => a.at - b.at);
+
+    const epoch = performance.now();
+    for (const e of edges) {
+      await waitUntil(epoch + e.at);
+      await this.dispatchKey(page, e.key, e.down);
+    }
+  }
+
+  private async dispatchKey(page: Page, key: string, down: boolean): Promise<void> {
+    if (this.useCdp && this.cdpSession) {
+      const printable = key.length === 1;
+      await this.cdpSession.send('Input.dispatchKeyEvent', {
+        // `keyDown` with `text` is what actually inserts a character; a
+        // non-printable key must be `rawKeyDown` or Chromium ignores it.
+        type: down ? (printable ? 'keyDown' : 'rawKeyDown') : 'keyUp',
+        key,
+        code: codeFor(key),
+        windowsVirtualKeyCode: virtualKeyCode(key),
+        ...(down && printable ? { text: key, unmodifiedText: key } : {}),
+      });
+      return;
+    }
+    if (down) await page.keyboard.down(key);
+    else await page.keyboard.up(key);
   }
 
   /**
@@ -239,12 +360,14 @@ export class PIEDriver {
    * constant-velocity path so that it travels the *same plan* through the
    * *same driver*, and the only difference measured is the motion itself.
    */
-  makeGesture: (from: Point, to: Point, seed: string, kind: GestureKind) => Manifest = (
-    from,
-    to,
-    seed,
-    kind,
-  ) => generateManifest(this.profileFor(kind), from, to, seed);
+  makeGesture: (
+    from: Point,
+    to: Point,
+    seed: string,
+    kind: GestureKind,
+    opts?: { via?: readonly Point[] },
+  ) => Manifest = (from, to, seed, kind, opts) =>
+    generateManifest(this.profileFor(kind), from, to, seed, { via: opts?.via });
 
   /** The calibrated profile for a gesture kind, with the documented fallback. */
   profileFor(kind: GestureKind): CalibratedProfile {
@@ -343,6 +466,34 @@ export class PIEDriver {
 function clamp(v: number, lo: number, hi: number): number {
   return Math.min(hi, Math.max(lo, v));
 }
+
+/**
+ * `code` and virtual key code for the keys these challenges type.
+ *
+ * Chromium ignores a key event whose `windowsVirtualKeyCode` is wrong for its
+ * `key` — the page sees nothing and the field stays empty, which presents as "the
+ * challenge did not accept the answer" rather than as a delivery bug. Only the
+ * printable ASCII the local families use, plus Backspace, is covered; anything
+ * else falls back to the character itself, which is right for letters and
+ * digits.
+ */
+function codeFor(key: string): string {
+  if (key === 'Backspace') return 'Backspace';
+  if (key === ' ') return 'Space';
+  if (/^[a-zA-Z]$/.test(key)) return `Key${key.toUpperCase()}`;
+  if (/^[0-9]$/.test(key)) return `Digit${key}`;
+  return key;
+}
+
+function virtualKeyCode(key: string): number {
+  if (key === 'Backspace') return 8;
+  if (key === ' ') return 32;
+  if (/^[a-zA-Z]$/.test(key)) return key.toUpperCase().charCodeAt(0);
+  if (/^[0-9]$/.test(key)) return key.charCodeAt(0);
+  return key.length === 1 ? key.charCodeAt(0) : 0;
+}
+
+export type { TypedKey };
 
 function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, Math.max(0, ms)));

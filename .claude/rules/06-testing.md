@@ -31,6 +31,40 @@ npm run lab          # full trial run -> reports/report.html
 `npm run lab` needs a served target (`npm run serve`) and
 `npx playwright install chromium` once.
 
+**Your Playwright MCP tools do not touch `:4709`.** `.mcp.json` runs the server
+`--isolated`, so the first `browser_*` call launches a browser of its own, on
+the scratch desktop space, with nothing to start beforehand — no `npm run
+browser`, no CDP port. Close it (`browser_close`) when the test is finished.
+The shared `:4709` browser belongs to the *agent under test*
+(`py/mcp_config.py`); driving it from here would put a dev navigation in a
+running trial's tab.
+
+**Starting the `:4709` browser yourself**, when a test genuinely needs it: only
+through `.claude/hooks/playwright-launch.sh` (e.g.
+`.claude/hooks/playwright-launch.sh npm run browser`) — it lands on the scratch
+space, registered as agent-started. Never launch it directly. An instance the
+user started is theirs: do not touch it — either launch your own via the
+script, or ask the user and only after an explicit yes record the consent.
+
+**The no-touch rule covers every attach path.** A
+`chromium.connectOverCDP('http://127.0.0.1:4709')` in your own script is the
+act the MCP tools can no longer perform, and nothing watches a script — so
+**before any script attaches to `:4709`, run
+`python3 .claude/hooks/pw.py owns-port` yourself** (the port comes from
+`ts/packages/lab/src/ports.ts`; pass one explicitly to check a different one):
+exit 0 means the instance is agent-started, proceed; exit 1 means it is the
+user's — ask first.
+Driving the user's browser from a script raises *their* window on *their*
+workspace and steals their keyboard focus mid-work (measured here 2026-08-23).
+
+**A headed browser your own script launches goes through the launch script
+too** — `.claude/hooks/playwright-launch.sh npx tsx <script>` — so its window
+is born on the scratch space like every other agent browser. Never launch a
+headed browser bare: macOS creates new windows on whatever space the user is
+looking at (a `newPage()` against `:4709` is how one landed in the middle of
+the user's screen, 2026-08-23). A headless browser needs no placement — run
+that script directly.
+
 ## 5c. Test what the change actually produces
 
 **Library / algorithm changes** — run the code and look at the numbers. This

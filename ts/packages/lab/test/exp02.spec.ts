@@ -16,7 +16,15 @@ import {
   summariseCell,
 } from '../src/exp02.js';
 
-const SLIDER = { target: 'slider', viewport: '756x413', planSource: 'agent', arm: 'pie' };
+const SLIDER = {
+  target: 'slider',
+  viewport: '756x413',
+  planSource: 'agent',
+  arm: 'pie',
+  // Runs recorded before challenges published a rung key as 'unknown' rather
+  // than being folded in with a labelled one (spec 03 §3.3).
+  difficulty: 'unknown',
+};
 
 function trial(over: Partial<Exp02Trial> = {}): Exp02Trial {
   return {
@@ -91,6 +99,21 @@ describe('Experiment 02 cell aggregation', () => {
     // anything. Reporting "2 failures" would erase that distinction.
     expect(cell.solve.k).toBe(0);
     expect(cell.flag.k).toBe(1);
+  });
+
+  it('marks a cell as screening if any run pooled into it was a screening pass', () => {
+    // Any, not all. A cell that mixes a screening run with a confirmation one is
+    // not a confirmation cell, and the conservative label is the honest one —
+    // an N=10 rate labelled "confirmation" is how a ±27-point interval ends up
+    // quoted to two significant figures (spec 03 §6.2).
+    const mixed = summariseCell(SLIDER, [
+      run({ pass: 'screening', trials: [trial({ solved: true })] }),
+      run({ pass: 'confirmation', trials: [trial({ solved: true })] }),
+    ]);
+    expect(mixed.screening).toBe(true);
+
+    const clean = summariseCell(SLIDER, [run({ trials: [trial({ solved: true })] })]);
+    expect(clean.screening).toBe(false);
   });
 
   it('counts attempted and completed trials separately', () => {

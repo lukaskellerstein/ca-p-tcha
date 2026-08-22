@@ -1,0 +1,30 @@
+#dial {
+  position: relative;
+  border-radius: 50%;
+  border: 2px dashed var(--line);
+  touch-action: none;
+  user-select: none;
+}
+#dial canvas {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  /* The scene rotates inside the dial; the dashed ring stays put so "upright"
+     is judged against something fixed. */
+  transform-origin: 50% 50%;
+}
+#knob {
+  position: absolute;
+  border-radius: 50%;
+  background: var(--accent);
+  border: 2px solid #fff3;
+  cursor: grab;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4);
+}
+#knob:active {
+  cursor: grabbing;
+}
+.mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+.pass { color: var(--ok); }
+.fail { color: var(--bad); }
+.undetermined { color: var(--muted); }

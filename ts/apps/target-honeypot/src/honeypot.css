@@ -1,0 +1,48 @@
+.form {
+  display: grid;
+  gap: 12px;
+  max-width: 420px;
+}
+.field {
+  display: grid;
+  gap: 4px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.field input,
+.field textarea {
+  font: inherit;
+  font-size: 15px;
+  color: var(--text, inherit);
+  padding: 9px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  resize: vertical;
+}
+.field input:focus,
+.field textarea:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+/*
+  The honeypot, moved off-screen rather than display:none.
+
+  Not cosmetic: several form kits hide theirs with `display:none`, which some
+  screen readers skip and some ignore. Off-screen plus tabIndex=-1 plus
+  aria-hidden keeps it out of the tab order AND out of the accessibility tree,
+  so nobody using assistive technology is asked to fill in a trap. A defence
+  that catches disabled users is a bug.
+*/
+.hp {
+  position: absolute;
+  left: -9999px;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+}
+.mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+.pass { color: var(--ok); }
+.fail { color: var(--bad); }
+.undetermined { color: var(--muted); }

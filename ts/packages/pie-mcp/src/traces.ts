@@ -23,7 +23,13 @@ export type TraceRecord = {
   /** Which action tool delivered it — `pie` or `robotic` (the negative control). */
   arm: string;
   gesture_index: number;
-  kind: 'click' | 'drag' | 'move';
+  /**
+   * `type` carries no samples: a keystroke sequence has no path, so the trace
+   * row exists for the record (which arm typed, under which seed) and the
+   * discriminator skips it. Scoring an empty sample array as a gesture would
+   * quietly add a zero-length "movement" to every text trial.
+   */
+  kind: 'click' | 'drag' | 'move' | 'type';
   profile_id: string;
   /** The seed this gesture was actually drawn from. */
   seed: string;

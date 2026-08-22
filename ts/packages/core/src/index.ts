@@ -14,4 +14,5 @@ export * from './kinematics/index.js';
 export * from './engine/index.js';
 export * from './capture/index.js';
 export * from './fit/index.js';
+export * from './typing/index.js';
 export * from './plot/index.js';

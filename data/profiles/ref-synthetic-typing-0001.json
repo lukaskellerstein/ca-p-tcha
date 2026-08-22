@@ -1,0 +1,96 @@
+{
+  "schema_version": "1.0",
+  "metadata": {
+    "profile_id": "ref-synthetic-typing-0001",
+    "captured_at": "2026-08-22T11:34:16.135Z",
+    "source": "synthetic-fixture",
+    "trace_count": 40,
+    "keystroke_count": 1175,
+    "layout_hint": "qwerty-synthetic",
+    "units": {
+      "time": "ms"
+    }
+  },
+  "dwell_ms": {
+    "mu": 86.49869513421439,
+    "sigma": 24.48757591876686,
+    "min": 38.996686440861595,
+    "max": 204.74668032929821
+  },
+  "flight_ms": {
+    "mu": 117.49467878802173,
+    "sigma": 36.2365685389561,
+    "min": 41.93097424696498,
+    "max": 258.9190109038227
+  },
+  "digraph": {
+    "common_multiplier": 0.9912,
+    "rare_multiplier": 1.0104,
+    "common_pairs": [
+      "th",
+      "he",
+      "in",
+      "er",
+      "an",
+      "re",
+      "on",
+      "at",
+      "en",
+      "nd",
+      "ti",
+      "es",
+      "or",
+      "te",
+      "of",
+      "ed",
+      "is",
+      "it",
+      "al",
+      "ar",
+      "st",
+      "to",
+      "nt",
+      "ng",
+      "se",
+      "ha",
+      "as",
+      "ou",
+      "io",
+      "le",
+      "ve",
+      "co",
+      "me",
+      "de",
+      "hi",
+      "ri",
+      "ro",
+      "ic",
+      "ne",
+      "ea",
+      "ra",
+      "ce",
+      "li",
+      "ch",
+      "ll",
+      "be",
+      "ma",
+      "si",
+      "om",
+      "ur"
+    ]
+  },
+  "bursts": {
+    "pause_probability": 0.0449,
+    "pause_ms": {
+      "mu": 719.2523114890491,
+      "sigma": 238.50808829103954
+    }
+  },
+  "corrections": {
+    "rate_per_char": 0.0222
+  },
+  "start_latency_ms": {
+    "mu": 861.7281367817077,
+    "sigma": 177.83903375352406
+  }
+}

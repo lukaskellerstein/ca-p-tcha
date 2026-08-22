@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AgentPanel, GestureStats } from '@pie/ui';
+import { AgentPanel, GestureStats, useTargetBridge, type ChallengeInstance } from '@pie/ui';
 import {
   DETECTOR_VERSION,
   evaluate,
@@ -10,6 +10,16 @@ import {
 } from './detector.js';
 
 const HANDLE_INSET = 4;
+
+/**
+ * This challenge has no generated content (spec 03 §3.3).
+ *
+ * It still publishes an instance, because the harness now requires one and a
+ * missing field is worse than an honest constant — but the seed says `fixed`
+ * rather than echoing a URL parameter that drives nothing. A seed that
+ * reproduces nothing is the one thing worse than no seed at all.
+ */
+const INSTANCE: ChallengeInstance = { family: 'slider', seed: 'fixed', difficulty: 'standard' };
 
 /**
  * The slider challenge.
@@ -112,23 +122,21 @@ export function App(): JSX.Element {
     };
   }, [record, maxX]);
 
-  // The adapter's contract. Kept in a ref-free effect so it always closes over
-  // the current state without the adapter having to know about React at all.
-  useEffect(() => {
-    window.__pie_target = {
-      getState: () => ({
-        verdict: state.verdict,
-        score: state.score,
-        features: state.features as unknown as Record<string, number> | null,
-        reached: state.reached,
-        solved: state.solved,
-        flagged: state.flagged,
-      }),
-      reset,
-      ready: true,
-      version: DETECTOR_VERSION,
-    };
-  }, [state, reset]);
+  // The adapter's contract, published by the one shared implementation so this
+  // page cannot drift from the other ten in what `answered` means (§3.1).
+  useTargetBridge({
+    state: {
+      verdict: state.verdict,
+      score: state.score,
+      features: state.features as unknown as Record<string, number> | null,
+      answered: state.reached,
+      solved: state.solved,
+      flagged: state.flagged,
+    },
+    reset,
+    version: DETECTOR_VERSION,
+    instance: INSTANCE,
+  });
 
   return (
     <main>

@@ -60,33 +60,64 @@ description: Project configuration — research question, architecture, paths, d
     shared CDP browser, subpath `@pie/lab/browser`, used by both `scripts/serve.ts`
     and `scripts/launch-browser.ts` so one browser lifetime has one
     implementation). **Node only** (playwright, ajv, fs). Its `src/ports.ts` is the single
-    source of truth for every port this repo listens on — the block `4700-4709`,
+    source of truth for every port this repo listens on — the block `4700-4719`
+    (it grew with spec 03's nine apps; 4710-4718 are their vite dev servers),
     chosen so nothing collides with the 3000/9334 crowd — and is published as the
     dependency-free subpath `@pie/lab/ports` so `scripts/serve.ts` can read a
     port without pulling playwright in through the package index
   - `ts/packages/pie-mcp` → `@pie/mcp` — the PIE MCP server (spec 02 §5): the
-    human-motion action tools (`pie_*`), the straight-line negative control
-    (`robotic_*`), and orchestrator-only `read_verdict` / `read_score` /
+    human-motion action tools (`pie_click/drag/move`, and since spec 03
+    `pie_type` and `pie_rotate`), the straight-line negative control
+    (`robotic_*`, including `robotic_type` — an instant fixed-interval fill), and orchestrator-only `read_verdict` / `read_score` /
     `read_provenance` / `reset_target` / `oracle_plan`. **Node only**; imports
     `@pie/lab`. The MCP client starts a **fresh server process per tool call**,
     so the delivery seed is positioned by how many gestures the run has already
     written to its trace file — an in-memory counter would hand every gesture the
     same draw
-  - `ts/apps/target-slider` — one-drag challenge, plus the detector you own
-  - `ts/apps/target-tiles` — click-a-sequence-of-tiles challenge, with its own
-    detector that shares no code with the slider's, on purpose
-  - Both challenge apps mount `@pie/ui`'s `AgentPanel`, which renders **only**
+  - **Eleven challenge apps**, one per deployed CAPTCHA family (spec 03 §5),
+    grouped on the index by the *signal class* each one tests rather than by what
+    it looks like. Every one carries **its own detector** — no two share feature
+    code, and `packages/lab/test/challenge-contract.spec.ts` fails the build if
+    they ever do, because two targets behind one detector is one target measured
+    twice:
+    - **Perception** — `target-text` (`/text`, warped glyphs, typed),
+      `target-grid` (`/grid`, select every tile with the named thing),
+      `target-audio` (`/audio`, spoken digits — a floor until an ASR tool exists)
+    - **Motor** — `target-slider` (`/target`), `target-tiles` (`/tiles`),
+      `target-puzzle` (`/puzzle`, jigsaw: landing accuracy is the test),
+      `target-rotate` (`/rotate`, the only *arc* gesture)
+    - **Telemetry** — `target-checkbox` (`/checkbox`, behaviour and environment
+      scored **separately and never averaged**), `target-honeypot`
+      (`/honeypot`, four traps, reported one by one)
+    - **Reasoning** — `target-oddone` (`/oddone`), `target-quiz` (`/quiz`, the
+      positive control)
+  - Every challenge draws its content from a **seeded instance** and publishes it
+    on the bridge as `instance { family, seed, difficulty }` (spec 03 §3.3), so a
+    flagged trial replays exactly: `/grid/?seed=a91f&difficulty=hard`. The rungs
+    are `easy | standard | hard`, named rather than numeric, and difficulty is
+    part of the report's cell key — two rungs are never pooled. `Math.random()`
+    is a lint error in `apps/target-*` for this reason; entropy comes from
+    `crypto.getRandomValues` once, and is then recorded
+  - `@pie/ui` owns the plumbing every challenge shares — `useTargetBridge`,
+    `useChallengeInstance`, `ChallengeShell`/`DetectorTable`, and `scene.ts`, the
+    procedural drawing vocabulary the image families generate from. Shared
+    *content and chrome*, never shared *features*
+  - All challenge apps mount `@pie/ui`'s `AgentPanel`, which renders **only**
     when `GET /api/capabilities` reports the run endpoint live. `npm run serve`
     enables it; the lab and both e2e suites spawn `serve.ts` with
     `PIE_CONTROL=0`, so during a measured run the panel is not on the page at
     all and the target is the plain challenge (asserted in
     `packages/lab/test/control.e2e.spec.ts`)
   - `ts/apps/capture-studio` — record real human motion, **one mode per gesture**:
-    the drag track for the slider and a tile grid that records `click`
-    approaches for the tiles. Deep-linked as `/capture/?gesture=click`. The split
-    is not cosmetic — `fitProfile` refuses a set that mixes gesture kinds, so
-    traces are kept in separate buckets and exported separately as
-    `capture-<gesture>-<ts>.traces.json`
+    the drag track for the slider, a tile grid that records `click` approaches,
+    and (spec 03 §4.1) a **typing** mode. Deep-linked as
+    `/capture/?gesture=click` or `?gesture=type`. The split is not cosmetic —
+    `fitProfile` refuses a set that mixes gesture kinds, so traces are kept in
+    separate buckets and exported separately as
+    `capture-<gesture>-<ts>.traces.json`. Typing traces are a different *type*
+    entirely (`RawTypingTrace`) and fit a different profile. **Keystroke dynamics
+    are biometric and more identifying than pointer motion**: raw typing traces
+    are `data/raw/`, gitignored, and never leave the machine
   - `ts/apps/profile-explorer` — load a **profile or a raw capture**: a dropped
     `*.traces.json` is fitted in the page, and Calibrate runs Stage E in a Web
     Worker (tens of seconds; on the main thread it is a frozen tab). It reports
@@ -112,7 +143,13 @@ description: Project configuration — research question, architecture, paths, d
     boxes out, on `:8500`). Its own heavy `uv` env (torch etc.), separate from the
     agent's. `weights/` (~1GB) and its `.venv/` are gitignored; the agent reaches
     it over HTTP, like LiteLLM. Run: `cd py/omniparser && uv sync && uv run server.py`
-  - `data/profiles/` → committed fitted profiles · `data/raw/` → **gitignored**
+  - `data/profiles/` → committed fitted profiles: the calibrated pointer profile
+    (`ref-synthetic-0001.calibrated.json`) and, since spec 03, the keystroke one
+    (`ref-synthetic-typing-0001.json`). A `TypingProfile` is its own schema, not
+    a fourth `GestureKind` — a keystroke has no path, so it has no geometry
+    block and no Stage E: every field is a distribution the generator draws from
+    directly. Both are `synthetic-fixture`, and every report says so ·
+    `data/raw/` → **gitignored**
   - `data/runs.db` + `data/runs.csv` → **the committed run ledger**
     ([`07-results.md`](07-results.md)): one row per run that counts, with the
     headline rates and the provenance behind them. SQLite so runs can be
@@ -130,9 +167,10 @@ description: Project configuration — research question, architecture, paths, d
     stays gitignored)
   - `docs/my-specs/NN-<name>/spec.md` → the design specs (01 = PIE motor layer,
     02 = agent perception & decision layer, 03 = challenge surface: the deployed
-    CAPTCHA families replicated locally, one app + one detector each. **Design
-    only — none of its nine new targets is built yet**, and it is the spec that
-    adds a keystroke model and an arc-constrained drag to PIE when they are)
+    CAPTCHA families replicated locally, one app + one detector each. **Built**
+    — all nine new targets, the keystroke model and the arc-constrained drag.
+    The agent cells of its matrix are not measured yet: that needs the local VLM
+    (§6.2), and `npm run coverage` measures the model-free oracle cells)
   - `docs/thesis/` → the scientific document. **Does not exist yet**; the commit
     that creates it adds its layout to this list at the same time
 - **Build** (from `ts/`): `npm run build:apps` (vite, per workspace)
@@ -172,7 +210,12 @@ description: Project configuration — research question, architecture, paths, d
   reason. The measured loop is `py/run_experiment.py`
 - **Test** (from `ts/`): `npm run check` (typecheck + lint + vitest) ·
   `npm run test:e2e` (browser tests, builds apps first) · `npm run lab` →
-  `reports/report.html`. All npm scripts run from `ts/`, e.g. `cd ts && npm run check`.
+  `reports/report.html` · **`npm run coverage`** → every family, both arms,
+  model-free (spec 03 §6.1): it establishes that each family's negative control
+  is flagged and what the delivery ceiling is, in minutes and without a VLM.
+  Perception is bypassed, so **nothing it prints is a solve rate**; it writes
+  `reports/coverage.json` and exits non-zero if any family's control went
+  unflagged. `PIE_TRIALS`, `PIE_FAMILIES`, `PIE_DIFFICULTY` narrow it. All npm scripts run from `ts/`, e.g. `cd ts && npm run check`.
   Python: `cd py && uv run pytest`
 - **Experiment 02** (from `ts/`): `npm run browser` (the shared CDP browser) ·
   `npm run exp02:smoke` (model-free pre-flight: drives the whole action path from
@@ -183,6 +226,25 @@ description: Project configuration — research question, architecture, paths, d
   ajv + ajv-formats, tsx; eslint 9 + typescript-eslint 8
 - **Package manager**: npm (`package-lock.json`, workspaces). Node >= 20.
   `npx playwright install chromium` is a required one-time step
+- **The two Playwright MCPs are wired to different browsers on purpose**, and
+  the split is what keeps a dev session out of a running measurement:
+  - `.mcp.json` (the Claude Code session working on the repo) →
+    `@playwright/mcp --browser chromium --isolated`. **Its own browser,
+    launched on demand, no CDP port and nothing to start first.** `--browser
+    chromium` is not cosmetic: the server's default is the `chrome` channel,
+    i.e. the user's real `/Applications/Google Chrome.app`, whose window the
+    desktop hooks may not place (the app name is one Lukas runs himself), so it
+    is born on whatever space he is looking at. It needs its own build of
+    Chromium — `npx @playwright/mcp install-browser chrome-for-testing`, a
+    second one-time step alongside `npx playwright install chromium`, because
+    the MCP tracks a newer Playwright than this repo pins
+  - `py/mcp_config.py` (the agent under test) → the same server with
+    `--cdp-endpoint=$PIE_CDP_ENDPOINT`, sharing the `:4709` browser with the
+    PIE MCP, because delivery has to land in the tab perception is reading
+  - **`.mcp.json` must not regain a `--cdp-endpoint`.** `pw.cdp_port()` reads
+    it, and the gate in `playwright-pre.py` re-arms the moment it finds one —
+    correctly, since the MCP would then attach to whatever holds the port,
+    including Lukas' own browser
 
 ## Agents perceive and decide; PIE delivers
 

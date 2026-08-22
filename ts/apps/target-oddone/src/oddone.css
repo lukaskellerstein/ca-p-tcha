@@ -1,0 +1,36 @@
+.prompt {
+  margin: 0 0 12px;
+  font-size: 15px;
+}
+#scene {
+  position: relative;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  touch-action: none;
+  user-select: none;
+}
+#scene .backdrop {
+  position: absolute;
+  inset: 0;
+}
+.object {
+  position: absolute;
+  cursor: pointer;
+  border-radius: 8px;
+  /* A visible hit box would give the answer away by outlining the objects, so
+     the border only appears on hover — which is also the hover the detector is
+     watching for. */
+  border: 2px solid transparent;
+}
+.object:hover {
+  border-color: rgba(255, 255, 255, 0.25);
+}
+.object canvas {
+  display: block;
+  pointer-events: none;
+}
+.mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+.pass { color: var(--ok); }
+.fail { color: var(--bad); }
+.undetermined { color: var(--muted); }

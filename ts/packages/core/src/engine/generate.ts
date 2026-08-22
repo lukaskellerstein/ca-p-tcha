@@ -25,7 +25,7 @@ import type {
   QuantizationMode,
   Theta,
 } from '../types.js';
-import { ArcLut, chordFrame, fromChordFrac, makeDrift } from './geometry.js';
+import { ArcLut, chordFrame, fromChordFrac, makeDrift, PolyBezierLut } from './geometry.js';
 import { emitSamples, type TremorMode } from './emit.js';
 import { Rng } from './prng.js';
 import { buildSchedule, integrateSchedule, type Schedule } from './timing.js';
@@ -61,6 +61,21 @@ export type GenerateOptions = {
   tremorMode?: TremorMode;
   /** Override the profile's measured quantisation mode. */
   quantization?: QuantizationMode;
+  /**
+   * Interior waypoints the path must pass through (spec 03 §4.2).
+   *
+   * Absent — the overwhelmingly common case — Stage A is byte-for-byte what it
+   * always was: one cubic Bezier from A to B with drift along the chord normal.
+   * Present, the geometry becomes a C1 chain through the waypoints and drift is
+   * applied along the *local* normal, because a single chord normal is not
+   * perpendicular to anything on a curved path.
+   *
+   * This exists for the rotation dial, where a chord-cutting reach leaves the
+   * widget altogether. The waypoints are coordinates supplied by the adapter or
+   * the delivery tool from the widget's geometry — never a sample stream, and
+   * never the agent's.
+   */
+  via?: readonly Point[];
 };
 
 export type GenerateResult = {
@@ -128,8 +143,16 @@ export function generate(
 
   const c1 = fromChordFrac(frame, a1, bow * b1);
   const c2 = fromChordFrac(frame, a2, bow * b2);
-  const lut = new ArcLut({ p0: a, c1, c2, p3: b });
-  const arcLength = Math.max(1e-6, lut.length);
+
+  // A constrained path replaces the two-endpoint Bezier, and only then. The
+  // straight-reach branch is left exactly as it was: it is what every
+  // Experiment 01 number was measured on, and a "harmless" refactor of it would
+  // silently invalidate the calibrated theta on disk.
+  const via = opts.via ?? [];
+  const constrained = via.length > 0;
+  const poly = constrained ? new PolyBezierLut([a, ...via, b]) : null;
+  const lut = poly ? null : new ArcLut({ p0: a, c1, c2, p3: b });
+  const arcLength = Math.max(1e-6, (poly ?? lut!).length);
 
   const driftAmp =
     frame.L *
@@ -145,8 +168,16 @@ export function generate(
   // measured by the analyser along with everything else. It is applied here,
   // before any timing exists — never bolted on after emission.
   const pointAt = (s: number): Point => {
-    const p = lut.pointAt(s);
     const d = drift(clampUnit(s / arcLength));
+    if (poly) {
+      // Local normal: on an arc, the chord normal points somewhere else
+      // entirely, and drifting along it would pull the pointer off the widget
+      // in exactly the way this branch exists to prevent.
+      const p = poly.pointAt(s);
+      const t = poly.tangentAt(s);
+      return { x: p.x + d * -t.y, y: p.y + d * t.x };
+    }
+    const p = lut!.pointAt(s);
     return { x: p.x + d * frame.nx, y: p.y + d * frame.ny };
   };
 

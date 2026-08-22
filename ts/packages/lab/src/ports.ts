@@ -12,8 +12,22 @@
  * Zero imports, on purpose. `scripts/serve.ts` is a plain static file server
  * that both e2e suites spawn per run, and it should not pull Playwright and ajv
  * in through `@pie/lab`'s index just to read an integer — hence the
- * `@pie/lab/ports` subpath export. The vite dev ports (4701-4704) cannot be
- * read from here at all: they are CLI arguments in each app's package.json.
+ * `@pie/lab/ports` subpath export. The vite dev ports cannot be read from here
+ * at all: they are CLI arguments in each app's package.json.
+ *
+ * The block grew with spec 03, which added nine challenge apps. It is now
+ * **4700-4719**, still contiguous and still below the ephemeral range:
+ *
+ *   4700        the one origin every app is served from
+ *   4701-4704   vite dev servers: slider, tiles, capture studio, profile explorer
+ *   4708        a spare browser, for a run that needs a second viewport
+ *   4709        the shared CDP browser
+ *   4710-4718   vite dev servers for the spec 03 families, in the order they are
+ *               listed in scripts/serve.ts: text, grid, oddone, puzzle, rotate,
+ *               checkbox, audio, honeypot, quiz
+ *
+ * Nothing listens on a dev port during a measured run: those are `npm run dev:*`
+ * only, and the lab always talks to 4700.
  */
 
 /** The one origin all four apps are served from — `npm run serve`. */

@@ -32,6 +32,8 @@ describe('PIE MCP server (spec 02 §5)', () => {
       'pie_click',
       'pie_drag',
       'pie_move',
+      'pie_rotate',
+      'pie_type',
       'read_provenance',
       'read_score',
       'read_verdict',
@@ -39,7 +41,33 @@ describe('PIE MCP server (spec 02 §5)', () => {
       'robotic_click',
       'robotic_drag',
       'robotic_move',
+      'robotic_rotate',
+      'robotic_type',
     ]);
+  });
+
+  it('takes text, not key timings — the seam, for the keyboard (spec 03 §4.1)', async () => {
+    const type = (await client.listTools()).tools.find((t) => t.name === 'pie_type');
+    const properties = (type?.inputSchema?.properties ?? {}) as Record<string, { type?: string }>;
+    expect(Object.keys(properties).sort()).toEqual(['intoBox', 'text', 'x', 'y']);
+    // A string. An agent that could pass per-key dwell and flight would be
+    // emitting motor output, and the perception and motor halves would stop
+    // being separately attributable.
+    expect(properties.text?.type).toBe('string');
+  });
+
+  it('takes a dial and an angle, not a path — the arc is derived here (§4.2)', async () => {
+    const rotate = (await client.listTools()).tools.find((t) => t.name === 'pie_rotate');
+    const properties = (rotate?.inputSchema?.properties ?? {}) as Record<string, unknown>;
+    expect(Object.keys(properties).sort()).toEqual([
+      'centreX',
+      'centreY',
+      'fromAngle',
+      'radius',
+      'toAngle',
+    ]);
+    // No `via`: waypoints are the widget's geometry, not the agent's decision.
+    expect(properties.via).toBeUndefined();
   });
 
   it("pie_drag's input schema is coordinates, not a sample stream (the seam, §9)", async () => {

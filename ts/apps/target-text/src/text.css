@@ -1,0 +1,37 @@
+#glyphs {
+  display: block;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  /* The canvas is drawn light-on-dark nowhere: a distorted-text challenge is
+     black ink on paper everywhere it is deployed, and inverting it would change
+     how hard it is to read. */
+  background: #f2f3f5;
+}
+/*
+  Fixed width, not min-width.
+
+  With `min-width` the field grows as it is typed into, and everything to its
+  right moves — including the submit button, whose coordinates the plan resolved
+  BEFORE the typing began. The click then lands next to the button and the trial
+  comes back "undetermined" with nothing to point at. Measured: 1 audio trial in
+  3 lost this way. A challenge whose controls move while you answer it is a bad
+  challenge quite apart from the harness.
+*/
+input {
+  font: inherit;
+  font-family: var(--mono);
+  padding: 9px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  color: inherit;
+  width: 16ch;
+}
+input:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+.pass { color: var(--ok); }
+.fail { color: var(--bad); }
+.undetermined { color: var(--muted); }

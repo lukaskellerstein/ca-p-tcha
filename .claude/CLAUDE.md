@@ -80,7 +80,33 @@ State what you'll do and proceed.
   live, so `nvim-tools --json --all` covers TypeScript and markdown alike,
   including the thesis. [`rules/09-code-quality.md`](rules/09-code-quality.md)
   has the table.
-- No MCP servers and no `.claude/hooks/` are configured here.
+- **Two Playwright MCPs, deliberately not the same one.** `.mcp.json` — the
+  session you are reading this in — runs `@playwright/mcp --browser chromium
+  --isolated`: **its own browser, no CDP port, nothing to start first.**
+  `py/mcp_config.py` — the *agent under test* — runs the same server with
+  `--cdp-endpoint` against the shared browser on `:4709`, because the PIE MCP
+  has to deliver motion into the very tab the agent is perceiving. Keeping them
+  apart is not tidiness: a dev navigation into the shared browser lands in a
+  running trial's tab, and that contaminates a measurement. **Do not add
+  `--cdp-endpoint` to `.mcp.json`** — the ownership gate in `playwright-pre.py`
+  re-arms if you do, and every `browser_*` call starts getting denied whenever
+  Lukas has a browser of his own on the port.
+- **The desktop hooks keep agent browsers out of sight.** `.claude/hooks/`
+  (`pw.py`, `playwright-{pre,post,cleanup}.py`, `playwright-launch.sh`) parks
+  them on the space labelled `playwright`. Placement is armed for the length of
+  one tool call and torn down again — never a persistent yabai rule — because
+  the MCP's browser and Lukas' own `npm run browser` are the same build under
+  the same app name, and a rule cannot tell them apart at window creation.
+  Three hard rules:
+  **start the `:4709` browser only through `.claude/hooks/playwright-launch.sh`**
+  (e.g. `.claude/hooks/playwright-launch.sh npm run browser`) — never directly;
+  **a `:4709` instance the user started is theirs, whatever the attach path** —
+  a `connectOverCDP` in your own script needs
+  `python3 .claude/hooks/pw.py owns-port` to exit 0 first, and a headed browser
+  a script launches itself starts through the launch script
+  ([`rules/06-testing.md`](rules/06-testing.md) § the shared CDP browser); and
+  **no hook may ever change the user's active space** — `pw.py` says why, and
+  that is a hard rule, not a preference.
 
 Full facts → [`rules/01-project-config.md`](rules/01-project-config.md); stack and
 conventions → [`rules/10-tech-stack.md`](rules/10-tech-stack.md); what may be

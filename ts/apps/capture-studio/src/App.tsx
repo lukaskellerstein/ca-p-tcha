@@ -7,9 +7,11 @@ import {
   type GestureKind,
   type RawTrace,
 } from '@pie/core';
+import type { RawTypingTrace } from '@pie/core';
 import { LinePlot } from '@pie/ui';
 import { ClickSurface } from './ClickSurface.js';
 import { DragSurface } from './DragSurface.js';
+import { TypingSurface } from './TypingSurface.js';
 
 /**
  * One capture mode per gesture — and therefore one per challenge shape.
@@ -22,8 +24,16 @@ import { DragSurface } from './DragSurface.js';
  * "capture for the tiles challenge" a coherent thing to do rather than a way to
  * poison a drag profile.
  */
+/**
+ * Typing is a capture mode but not a `GestureKind` (spec 03 §4.1): a keystroke
+ * has no path, so it produces a different trace type and fits a different
+ * profile. Keeping it out of `GestureKind` is what stops a typing profile from
+ * carrying an empty geometry block.
+ */
+type CaptureKind = GestureKind | 'type';
+
 type Mode = {
-  gesture: GestureKind;
+  gesture: CaptureKind;
   /** The challenge this profile is for, as it appears at :4700. */
   challenge: string;
   label: string;
@@ -45,6 +55,14 @@ const MODES: Mode[] = [
     instruction:
       'Click the highlighted tile. A new one lights up each time — move and click at your ' +
       'natural pace; the approach is what is being recorded.',
+  },
+  {
+    gesture: 'type',
+    challenge: 'Text, quiz, honeypot and audio',
+    label: 'Text — typing',
+    instruction:
+      'Type each prompt exactly and press Enter. Type as you normally would, mistakes and ' +
+      'all — the corrections are part of the signal.',
   },
 ];
 
@@ -87,9 +105,9 @@ function summarise(trace: RawTrace): TraceStats {
 }
 
 /** `?gesture=click` deep-links the mode, so a challenge page can point straight at it. */
-function initialGesture(): GestureKind {
+function initialGesture(): CaptureKind {
   const q = new URLSearchParams(window.location.search).get('gesture');
-  return MODES.some((m) => m.gesture === q) ? (q as GestureKind) : 'drag';
+  return MODES.some((m) => m.gesture === q) ? (q as CaptureKind) : 'drag';
 }
 
 /**
@@ -107,9 +125,17 @@ function initialGesture(): GestureKind {
  */
 export function App(): JSX.Element {
   const [ready, setReady] = useState(false);
-  const [gesture, setGesture] = useState<GestureKind>(initialGesture);
+  const [gesture, setGesture] = useState<CaptureKind>(initialGesture);
   /** Traces per gesture. Switching modes must never pool two kinds together. */
   const [byGesture, setByGesture] = useState<Partial<Record<GestureKind, RawTrace[]>>>({});
+  /**
+   * Typing traces live in their own bucket, not in `byGesture`.
+   *
+   * Not tidiness: they are a different type with different fields, and the two
+   * fitters consume them separately. A single map would have to be typed loosely
+   * enough to let a pointer trace reach the typing fitter.
+   */
+  const [typingTraces, setTypingTraces] = useState<RawTypingTrace[]>([]);
   const [message, setMessage] = useState<{ text: string; kind: 'ok' | 'bad' | 'note' } | null>(
     null,
   );
@@ -120,7 +146,12 @@ export function App(): JSX.Element {
   }, []);
 
   const mode = MODES.find((m) => m.gesture === gesture) ?? MODES[0];
-  const traces = useMemo(() => byGesture[gesture] ?? [], [byGesture, gesture]);
+  const typing = gesture === 'type';
+  const traces = useMemo(
+    () => (typing ? [] : (byGesture[gesture as GestureKind] ?? [])),
+    [byGesture, gesture, typing],
+  );
+  const count = typing ? typingTraces.length : traces.length;
 
   const onTrace = useCallback(
     (trace: RawTrace) => {
@@ -145,7 +176,8 @@ export function App(): JSX.Element {
   );
 
   const exportTraces = useCallback(() => {
-    const blob = new Blob([JSON.stringify(traces)], { type: 'application/json' });
+    const payload = typing ? typingTraces : traces;
+    const blob = new Blob([JSON.stringify(payload)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -156,9 +188,9 @@ export function App(): JSX.Element {
     a.click();
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
-  }, [traces, gesture]);
+  }, [traces, typingTraces, typing, gesture]);
 
-  const enough = traces.length >= MIN_TRACES;
+  const enough = count >= MIN_TRACES;
 
   return (
     <main>
@@ -166,7 +198,10 @@ export function App(): JSX.Element {
 
       <div className="row modes">
         {MODES.map((m) => {
-          const n = (byGesture[m.gesture] ?? []).length;
+          const n =
+            m.gesture === 'type'
+              ? typingTraces.length
+              : (byGesture[m.gesture as GestureKind] ?? []).length;
           return (
             <button
               key={m.gesture}
@@ -203,21 +238,28 @@ export function App(): JSX.Element {
       )}
 
       <div className="card">
-        {gesture === 'drag' ? (
-          <DragSurface onTrace={onTrace} onReject={onReject} />
-        ) : (
-          <ClickSurface onTrace={onTrace} onReject={onReject} />
+        {gesture === 'drag' && <DragSurface onTrace={onTrace} onReject={onReject} />}
+        {gesture === 'click' && <ClickSurface onTrace={onTrace} onReject={onReject} />}
+        {typing && (
+          <TypingSurface
+            traces={typingTraces}
+            onReject={onReject}
+            onTrace={(t) => {
+              setMessage(null);
+              setTypingTraces((prev) => [...prev, t]);
+            }}
+          />
         )}
-        <progress max={RECOMMENDED_TRACES} value={Math.min(RECOMMENDED_TRACES, traces.length)} />
+        <progress max={RECOMMENDED_TRACES} value={Math.min(RECOMMENDED_TRACES, count)} />
         <div className="row">
           <span className="mono">
-            <strong>{traces.length}</strong> {mode.gesture} traces
+            <strong>{count}</strong> {mode.gesture} traces
           </span>
           {message ? (
             <span className={message.kind}>{message.text}</span>
-          ) : traces.length < MIN_TRACES ? (
+          ) : count < MIN_TRACES ? (
             <span className="note">need at least {MIN_TRACES} to fit a profile</span>
-          ) : traces.length < RECOMMENDED_TRACES ? (
+          ) : count < RECOMMENDED_TRACES ? (
             <span className="ok">
               enough to fit <span className="note">— {RECOMMENDED_TRACES}+ recommended</span>
             </span>
@@ -230,18 +272,23 @@ export function App(): JSX.Element {
             Export {mode.gesture} JSON
           </button>
           <button
-            disabled={!traces.length}
-            onClick={() =>
-              setByGesture((prev) => ({ ...prev, [gesture]: (prev[gesture] ?? []).slice(0, -1) }))
-            }
+            disabled={!count}
+            onClick={() => {
+              if (typing) setTypingTraces((prev) => prev.slice(0, -1));
+              else
+                setByGesture((prev) => ({
+                  ...prev,
+                  [gesture]: (prev[gesture as GestureKind] ?? []).slice(0, -1),
+                }));
+            }}
           >
             Undo last
           </button>
           <button
             onClick={() => {
-              if (traces.length && !confirm(`Discard all ${traces.length} ${gesture} traces?`))
-                return;
-              setByGesture((prev) => ({ ...prev, [gesture]: [] }));
+              if (count && !confirm(`Discard all ${count} ${gesture} traces?`)) return;
+              if (typing) setTypingTraces([]);
+              else setByGesture((prev) => ({ ...prev, [gesture]: [] }));
               setMessage(null);
             }}
           >
@@ -318,9 +365,11 @@ export function App(): JSX.Element {
       </div>
 
       <p className="note" style={{ marginTop: 8 }}>
-        Captured pointer motion is biometric data (§0). It stays on this machine: the
-        export is a local file download and nothing is sent anywhere.{' '}
-        <code>data/raw/</code> is gitignored.
+        Captured pointer motion is biometric data (§0), and{' '}
+        <strong>keystroke dynamics more so</strong> — typing rhythm identifies people at least
+        as well as a mouse path does (spec 03 §0). Both stay on this machine: the export is a
+        local file download and nothing is sent anywhere. <code>data/raw/</code> is gitignored,
+        and only the fitted aggregate profile is ever committed.
       </p>
     </main>
   );

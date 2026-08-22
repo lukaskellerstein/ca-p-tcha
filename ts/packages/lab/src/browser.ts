@@ -40,18 +40,61 @@ export type CdpBrowserStatus =
   | 'launched'
   /** A browser was there with no tabs left; a window was opened in it. */
   | 'reopened'
-  /** A browser with at least one tab was already there; it was raised. */
+  /** A browser with at least one tab was already there. */
   | 'ready';
+
+/**
+ * Who asked for this browser (spec 03; raised from use).
+ *
+ * It decides one thing — the profile directory's name — and that is enough,
+ * because the profile path is on the process command line where any window
+ * manager or hook can read it:
+ *
+ *   pie-chrome-human-XXXX    a person ran `npm run serve -- --with-cdp`, or
+ *                            pressed `b`. THEIR window. An agent may drive a tab
+ *                            in it when they press a run button, but nothing
+ *                            should move, resize, re-workspace or close it.
+ *   pie-chrome-agent-XXXX    `npm run browser`, or a run that had to start one.
+ *                            Disposable, and fair game for automation.
+ *
+ * Before this, both were `pie-chrome-*` and indistinguishable, so tooling that
+ * corrals "playwright browsers" swept up the window a person was working in.
+ * Adopting is unaffected and stays deliberate: whoever gets to the port first
+ * owns the profile name, and everyone after adopts what is already there.
+ */
+export type CdpBrowserOwner = 'human' | 'agent';
 
 export type EnsureCdpBrowserOptions = {
   /** DevTools port to probe, and to launch on when nothing answers. */
   port: number;
+  /**
+   * Who this browser belongs to, when this call is the one that launches it.
+   * Defaults to `agent`: an unattributed browser is the disposable kind.
+   */
+  owner?: CdpBrowserOwner;
   /** Where a launched or reopened tab lands. */
   url: string;
   /** `--window-size` value, e.g. `1280,900`. Chromium's own default when unset. */
   windowSize?: string;
   /** Only consulted when launching. Default false — the point is to watch it. */
   headless?: boolean;
+  /**
+   * Bring an already-running browser's window to the front. Default **false**.
+   *
+   * It defaults to off because on macOS raising a window is not a local act.
+   * The browser usually sits on its own Mission Control space — a window
+   * manager parks it there deliberately — and `Target.activateTarget` raises it
+   * by *switching the desktop to that space*, carrying the person with it. Doing
+   * that on every `npm run browser`, every `serve --with-cdp` and every run
+   * means the screen is yanked out from under someone who was typing, over and
+   * over. (Playwright's own `bringToFront()` has the same effect; mac-setup's
+   * `projects/claude-code.md` documents it.)
+   *
+   * So raising is now something a person asks for explicitly — pressing `b` —
+   * and never something that happens because a program wanted to be helpful.
+   * Diagnosis credit: a parallel session tracing exactly this complaint.
+   */
+  raise?: boolean;
   /** How long to wait for a launched browser to answer on the port. */
   startupTimeoutMs?: number;
 };
@@ -59,6 +102,14 @@ export type EnsureCdpBrowserOptions = {
 export type EnsureCdpBrowserResult = {
   status: CdpBrowserStatus;
   endpoint: string;
+  /**
+   * Who owns the browser now on the port.
+   *
+   * `null` when this call adopted one it did not start: the owner is whoever
+   * launched it, and this process has no way to know — and no business
+   * guessing, since the answer decides whether a window may be touched.
+   */
+  owner: CdpBrowserOwner | null;
   /**
    * The process, and only when THIS call launched it.
    *
@@ -149,7 +200,7 @@ async function sleep(ms: number): Promise<void> {
 async function launch(opts: EnsureCdpBrowserOptions, endpoint: string): Promise<ChildProcess> {
   const args = [
     `--remote-debugging-port=${opts.port}`,
-    `--user-data-dir=${mkdtempSync(join(tmpdir(), 'pie-chrome-'))}`,
+    `--user-data-dir=${mkdtempSync(join(tmpdir(), `pie-chrome-${opts.owner ?? 'agent'}-`))}`,
     '--no-first-run',
     '--no-default-browser-check',
   ];
@@ -185,10 +236,12 @@ export async function ensureCdpBrowser(
   if (await cdpBrowserIsUp(endpoint)) {
     const pages = await pageTargets(endpoint);
     if (pages.length > 0) {
-      // Best effort, and never fatal: raising a window is a courtesy, whereas
+      // Only when asked. See `raise` — on macOS this switches Mission Control
+      // spaces, so an unasked-for "courtesy" drags the whole desktop away from
+      // whatever the person was doing. Best effort and never fatal either way:
       // reporting that the browser is there is the answer the caller needs.
-      await call(endpoint, `/json/activate/${pages[0].id}`);
-      return { status: 'ready', endpoint, child: null };
+      if (opts.raise) await call(endpoint, `/json/activate/${pages[0].id}`);
+      return { status: 'ready', endpoint, owner: null, child: null };
     }
     if (!(await openTab(endpoint, opts.url))) {
       throw new Error(
@@ -196,8 +249,13 @@ export async function ensureCdpBrowser(
           'Quit that Chromium and try again.',
       );
     }
-    return { status: 'reopened', endpoint, child: null };
+    return { status: 'reopened', endpoint, owner: null, child: null };
   }
 
-  return { status: 'launched', endpoint, child: await launch(opts, endpoint) };
+  return {
+    status: 'launched',
+    endpoint,
+    owner: opts.owner ?? 'agent',
+    child: await launch(opts, endpoint),
+  };
 }

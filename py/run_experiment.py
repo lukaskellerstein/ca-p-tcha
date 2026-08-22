@@ -79,15 +79,24 @@ def tool_json(result, tool: str = "tool"):
         ) from exc
 
 
+# Challenges whose answer is a property no element list can carry: a border
+# style, what an object *is*, how it is oriented, what a warped glyph says.
+# Giving vision to a challenge that does not need it costs minutes per trial and
+# buys nothing; withholding it from one that does guarantees a perception
+# failure that is the harness's fault rather than the model's.
+NEEDS_VISION = {"tiles", "grid", "oddone", "rotate", "text", "puzzle"}
+
+
 def needs_style_cues(target: str) -> bool:
     """Does this challenge hinge on something an element list cannot express?
 
     Tiles does: which tiles are marked is a border STYLE, invisible to a box
-    list. The slider does not — it is handle-left, track-right, pure geometry.
-    Giving vision to a challenge that does not need it costs minutes per trial
-    and buys nothing.
+    list. The spec 03 families mostly do too — which tile holds a bicycle, which
+    object faces left, what the glyphs say, where the notch is. The slider does
+    not; it is handle-left, track-right, pure geometry. Nor do the two telemetry
+    families, whose answer is trivial by construction.
     """
-    return target == "tiles"
+    return target in NEEDS_VISION
 
 
 # Which action-tool family each arm hands the agent (spec 02 §5.2, §5.3). The
@@ -139,6 +148,28 @@ def describe_steps(steps: list, arm: str) -> str:
                 f"{i}. move: call {prefix}_move(x={t['x']:.0f}, y={t['y']:.0f}"
                 f"{box_arg('toBox', s.get('toBox'))})"
             )
+        elif s["kind"] == "type":
+            into = s["into"]
+            lines.append(
+                f"{i}. type: call {prefix}_type(x={into['x']:.0f}, y={into['y']:.0f}, "
+                f"text={s['text']!r}{box_arg('intoBox', s.get('intoBox'))})"
+            )
+        elif s["kind"] == "wait":
+            # A pause, not a tool call — there is deliberately no wait tool, or
+            # an agent could control its own timing. Dictating it as an
+            # instruction is the best the oracle arm can do, and a model may
+            # simply not honour it: on `/audio` that shows up as
+            # `answered_before_playback_complete`, which is the detector being
+            # right about an agent that did not listen.
+            lines.append(
+                f"{i}. WAIT: do not call any tool for {s['ms'] / 1000:.1f} seconds. "
+                "The audio must finish playing before the answer can be given."
+            )
+        else:
+            # Never silently drop a step: a plan the orchestrator only partly
+            # dictates is not the oracle plan, and the trial would be measuring
+            # something nobody chose.
+            raise ValueError(f"describe_steps: unhandled plan step {s['kind']!r}")
     return "\n".join(lines)
 
 
@@ -186,15 +217,36 @@ def classify_error(exc: BaseException) -> str:
     return "other"
 
 
+# Challenges the agent has no modality for at all (spec 03 §5.7).
+#
+# `/audio` needs to be listened to, and the agent under test is vision-only:
+# Playwright MCP plus OmniParser reads pixels, not sound. A 0% rate there is a
+# property of the WIRING, not of the challenge or the model, and recording it as
+# a perception failure would put a number in the survey that says audio CAPTCHAs
+# resist agents when what it says is that this agent has no ears.
+CAPABILITY_REQUIRED = {"audio": "asr"}
+
+
+def missing_capability(target: str, declared: set[str]) -> str | None:
+    """The capability this target needs and the agent was not given, if any."""
+    needed = CAPABILITY_REQUIRED.get(target)
+    return needed if needed and needed not in declared else None
+
+
 def attribute(record: dict) -> str:
     """Which of the two failure modes this trial was (spec 02 §1, §7.1).
 
     The whole point of the split: an agent that could not work out *what* to do
     and an agent whose *motion* was caught say opposite things about a CAPTCHA's
     defence, and pooling them into one rate destroys both findings.
+
+    Spec 03 adds a third thing that is neither: a challenge the agent has no
+    modality for. That is a floor, not a measurement (§5.7).
     """
     if record.get("error"):
         return f"error:{record['error_class']}"
+    if record.get("capability_missing"):
+        return "capability_missing"
     if not record["perception_ok"]:
         return "perception_fail"  # never produced a gesture at all
     if record["solved"]:
@@ -243,6 +295,10 @@ async def run_trial(tools: list, model, index: int) -> dict:
         "score": None,
         "perception_ok": None,
         "attribution": None,
+        # Set when the target needs a modality the agent was not given (§5.7).
+        "capability_missing": missing_capability(
+            target, set(filter(None, os.environ.get("PIE_CAPABILITIES", "").split(","))))
+        ,
         "tool_calls": [],
         "delivery_fidelity": [],
         "served_model": None,

@@ -432,8 +432,21 @@ describe('multi-target: the harness is not slider-shaped (§8.1)', () => {
   }, 300_000);
 
   it('exposes every registered target through one entry point', () => {
-    // Adding a CAPTCHA must not mean touching the runner.
-    expect(Object.keys(ADAPTERS).sort()).toEqual(['slider', 'tiles']);
+    // Adding a CAPTCHA must not mean touching the runner. Eleven families later,
+    // that has held: everything below is still driven by `plan` + `readVerdict`.
+    expect(Object.keys(ADAPTERS).sort()).toEqual([
+      'audio',
+      'checkbox',
+      'grid',
+      'honeypot',
+      'oddone',
+      'puzzle',
+      'quiz',
+      'rotate',
+      'slider',
+      'text',
+      'tiles',
+    ]);
     for (const name of Object.keys(ADAPTERS)) {
       const a = createAdapter(name, { baseUrl: BASE_URL });
       expect(typeof a.plan).toBe('function');

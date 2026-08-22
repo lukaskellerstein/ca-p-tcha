@@ -28,6 +28,10 @@ const { status, endpoint, child } = await ensureCdpBrowser({
   port: PORT,
   url: 'about:blank',
   headless: HEADLESS,
+  // Started for an agent run, so it is disposable and automation may do what it
+  // likes with the window. The counterpart is `serve --with-cdp`, which marks
+  // its browser `human` (`@pie/lab/browser`).
+  owner: 'agent',
   // Optional larger window (PIE_WINDOW=1400,1000). Off by default — a bigger
   // viewport did not help OmniParser read the tiles' dashed borders and it
   // widened the slider track enough that the agent under-shot it.
