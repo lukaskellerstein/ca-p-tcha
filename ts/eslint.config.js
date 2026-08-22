@@ -61,6 +61,32 @@ export default tseslint.config(
     },
   },
   {
+    // @pie/ui is bundled into challenge pages, so it lives under exactly the
+    // same restrictions as @pie/core: no Node, and never the Node-only package.
+    // A target that pulled in @pie/lab would be importing the thing measuring it.
+    files: ['packages/ui/src/**/*.ts', 'packages/ui/src/**/*.tsx'],
+    ...reactHooks.configs['recommended-latest'],
+    rules: {
+      ...reactHooks.configs['recommended-latest'].rules,
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              group: ['node:*', 'playwright', 'ajv', 'ajv-formats'],
+              message: '@pie/ui is bundled by the challenge apps and must stay browser-safe.',
+            },
+            {
+              group: ['@pie/lab', '@pie/lab/*'],
+              message:
+                '@pie/lab is Node-only, and a challenge page must not depend on the harness.',
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
     // The apps may not reach into the Node-only package.
     files: ['apps/*/src/**/*.ts', 'apps/*/src/**/*.tsx'],
     ...reactHooks.configs['recommended-latest'],

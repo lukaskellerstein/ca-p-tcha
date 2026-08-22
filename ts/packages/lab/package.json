@@ -6,7 +6,8 @@
   "description": "PIE red-team lab: profile fitting, target adapter, trial runner, discriminator, report and browser driver. Node only.",
   "exports": {
     ".": "./src/index.ts",
-    "./ports": "./src/ports.ts"
+    "./ports": "./src/ports.ts",
+    "./browser": "./src/browser.ts"
   },
   "dependencies": {
     "@pie/core": "*",

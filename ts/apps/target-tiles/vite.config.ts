@@ -5,5 +5,5 @@ export default defineConfig({
   base: '/tiles/',
   plugins: [react()],
   build: { outDir: 'dist', emptyOutDir: true, sourcemap: true },
-  optimizeDeps: { exclude: ['@pie/core'] },
+  optimizeDeps: { exclude: ['@pie/core', '@pie/ui'] },
 });

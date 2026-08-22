@@ -12,5 +12,5 @@ export default defineConfig({
   build: { outDir: 'dist', emptyOutDir: true, sourcemap: true },
   // @pie/core is a workspace package of TypeScript source, not a built artifact.
   // Vite must treat it as source to transform rather than pre-bundle it.
-  optimizeDeps: { exclude: ['@pie/core'] },
+  optimizeDeps: { exclude: ['@pie/core', '@pie/ui'] },
 });

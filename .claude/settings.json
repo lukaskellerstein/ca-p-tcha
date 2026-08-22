@@ -102,7 +102,42 @@
   },
   "enabledPlugins": {
     "dev-tools-plugin@claude-my-marketplace": true,
-    "lsp-typescript-plugin@claude-my-marketplace": true,
-    "lsp-python-plugin@claude-my-marketplace": true
+    "lsp-typescript@claude-my-marketplace": true,
+    "lsp-python@claude-my-marketplace": true
+  },
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "mcp__playwright-ca-p-tcha__browser_.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/playwright-post-navigate.py\"",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/playwright-post-navigate.py\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/playwright-cleanup.py\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
   }
 }
