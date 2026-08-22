@@ -18,7 +18,7 @@ import { resolve } from 'node:path';
 import { calibrate } from '@pie/core';
 import { fitProfileWithReport } from '@pie/lab';
 import { assertValidProfile } from '@pie/lab';
-import { synthesizeHumanTraces } from '@pie/core';
+import { fitTypingProfileWithReport, seedFrom, syntheticTypingPopulation, synthesizeHumanTraces } from '@pie/core';
 
 const TRACE_COUNT = 60;
 const SEED_PREFIX = 'pie-reference-v1';
@@ -92,3 +92,69 @@ for (const [k, v] of Object.entries(calibrated.calibration_residuals)) {
 }
 console.log(`  worst residual ${worst.toFixed(3)} sigma (§6.7 requires < 0.25)`);
 console.log(`  wrote data/profiles/${PROFILE_ID}.calibrated.json`);
+
+// ---------------------------------------------------------------------------
+// The typing profile (spec 03 §4.1)
+// ---------------------------------------------------------------------------
+
+/**
+ * The keystroke half, produced the same way and carrying the same caveat.
+ *
+ * There is no calibration stage here, and there should not be one: Stage E
+ * exists because the pointer generator's five free parameters interact in ways
+ * that only show up when the analyser measures the output. A typing profile has
+ * no free parameters — every field is a distribution the generator draws from
+ * directly — so a fitted profile already generates what it describes, which is
+ * what `packages/core/test/typing.spec.ts` round-trips.
+ *
+ * Fitted from `syntheticTyping`, which is NOT a human. Every profile it produces
+ * is stamped `synthetic-fixture`, and keystroke dynamics are biometric: a real
+ * capture goes to data/raw/ and stays there (spec 03 §0).
+ */
+const TYPING_PROFILE_ID = 'ref-synthetic-typing-0001';
+const TYPING_TRACES = 40;
+
+/**
+ * What the stand-in types. Ordinary English, because the digraph effect is a
+ * property of *language* — a corpus of random glyphs carries too few common
+ * pairs to measure it, and the fitter would honestly report 1.0.
+ */
+const TYPING_PROMPTS = [
+  'the quick harbour lantern',
+  'crimson meadow by the river',
+  'otter badger sparrow salmon',
+  'please send the schedule for next week',
+  'seventeen and three make twenty',
+  'alex@example.invalid',
+];
+
+console.log(`\nSynthesising ${TYPING_TRACES} stand-in typing traces...`);
+const typingTraces = syntheticTypingPopulation(
+  Array.from({ length: TYPING_TRACES }, (_, i) => TYPING_PROMPTS[i % TYPING_PROMPTS.length]),
+  (i) => seedFrom(`${SEED_PREFIX}-typing`, i),
+);
+writeFileSync(
+  resolve(rawDir, `${SEED_PREFIX}-typing.traces.json`),
+  JSON.stringify(typingTraces),
+);
+console.log(`  wrote data/raw/${SEED_PREFIX}-typing.traces.json (gitignored — biometric)`);
+
+console.log('Fitting typing profile...');
+const { profile: typing, warnings: typingWarnings } = fitTypingProfileWithReport(typingTraces, {
+  profileId: TYPING_PROFILE_ID,
+  source: 'synthetic-fixture',
+  layoutHint: 'qwerty-synthetic',
+});
+for (const w of typingWarnings) console.warn(`  ! ${w}`);
+writeFileSync(
+  resolve(profileDir, `${TYPING_PROFILE_ID}.json`),
+  JSON.stringify(typing, null, 2) + '\n',
+);
+console.log(`  wrote data/profiles/${TYPING_PROFILE_ID}.json`);
+console.log(
+  `  dwell ${typing.dwell_ms.mu.toFixed(0)}+-${typing.dwell_ms.sigma.toFixed(0)} ms, ` +
+    `flight ${typing.flight_ms.mu.toFixed(0)}+-${typing.flight_ms.sigma.toFixed(0)} ms, ` +
+    `digraph x${typing.digraph.common_multiplier.toFixed(2)}, ` +
+    `corrections ${(typing.corrections.rate_per_char * 100).toFixed(1)}%/char, ` +
+    `${typing.metadata.keystroke_count} keystrokes`,
+);

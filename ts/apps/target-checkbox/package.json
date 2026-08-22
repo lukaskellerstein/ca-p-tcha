@@ -1,0 +1,18 @@
+{
+  "name": "target-checkbox",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "One click, judged entirely on telemetry and environment.",
+  "scripts": {
+    "dev": "vite --port 4715 --strictPort",
+    "build": "vite build",
+    "preview": "vite preview --port 4715 --strictPort"
+  },
+  "dependencies": {
+    "@pie/core": "*",
+    "@pie/ui": "*",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  }
+}

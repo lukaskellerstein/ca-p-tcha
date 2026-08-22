@@ -37,7 +37,7 @@ declare global {
  * A URL is not enough to identify a tab — two tabs on the same challenge are
  * ordinary — and CDP target ids are not visible from inside the page.
  */
-const CLIENT_ID = `pie-${Math.random().toString(36).slice(2)}${Date.now().toString(36)}`;
+const CLIENT_ID = `pie-${crypto.randomUUID()}`;
 
 type RunResult = {
   arm: string;
@@ -51,6 +51,16 @@ type RunResult = {
   page: 'attached' | 'new-tab';
   elapsedMs: number;
   gestures: { label: string; delivered: number; intended: number }[];
+  /**
+   * Did the gesture that arrived match the gesture that was sent (§8.2)?
+   *
+   * `null` when nothing could be checked. It matters on this screen because a
+   * gesture distorted in transit and a gesture that genuinely looked robotic
+   * produce the same word — "flagged" — and only one of them is about the
+   * motion model.
+   */
+  deliveryOk?: boolean | null;
+  delivery?: { label: string; within_tolerance: boolean }[];
 };
 
 type State =
@@ -213,6 +223,30 @@ export function AgentPanel({ target }: { target: string }): JSX.Element | null {
                 </td>
               </tr>
               <tr>
+                <td>
+                  delivery
+                  <br />
+                  <span className="note">the gesture that arrived matched the one sent</span>
+                </td>
+                <td
+                  className={`num mono ${
+                    state.result.deliveryOk == null
+                      ? 'warn'
+                      : state.result.deliveryOk
+                        ? 'ok'
+                        : 'bad'
+                  }`}
+                >
+                  {state.result.deliveryOk == null
+                    ? 'not checked'
+                    : state.result.deliveryOk
+                      ? 'within tolerance'
+                      : `${
+                          state.result.delivery?.filter((d) => !d.within_tolerance).length ?? '?'
+                        } of ${state.result.delivery?.length ?? '?'} distorted`}
+                </td>
+              </tr>
+              <tr>
                 <td>seed</td>
                 <td className="num mono" style={{ fontSize: 11 }}>
                   {state.result.seed}
@@ -249,6 +283,14 @@ export function AgentPanel({ target }: { target: string }): JSX.Element | null {
                 start the server with <code>npm run serve -- --with-cdp</code> and open this
                 challenge in the browser it launches.{' '}
               </>
+            )}
+            {state.result.deliveryOk === false && (
+              <strong className="bad">
+                A gesture arrived distorted — peak velocity or duration outside §8.2&rsquo;s
+                tolerance. Read the verdict below with that in mind: what the detector scored
+                is not quite what the engine sent, so a flag here may be about the transport
+                rather than about the motion model.{' '}
+              </strong>
             )}
             {state.result.verdict === 'undetermined' && (
               <strong className="bad">

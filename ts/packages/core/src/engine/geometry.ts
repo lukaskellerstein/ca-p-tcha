@@ -141,6 +141,137 @@ export class ArcLut {
 }
 
 // ---------------------------------------------------------------------------
+// Constrained paths (spec 03 §4.2)
+// ---------------------------------------------------------------------------
+
+/** What Stage A hands the rest of the pipeline: a path parameterised by arc length. */
+export interface CurveLut {
+  readonly length: number;
+  pointAt(s: number): Point;
+  /** Unit tangent at arc length `s`. */
+  tangentAt(s: number): Point;
+}
+
+/** ArcLut is the two-endpoint case of a CurveLut. */
+export function tangentOfArcLut(lut: ArcLut, s: number, bez: Bezier): Point {
+  const d = bezierDeriv(bez, lut.tAt(Math.max(0, Math.min(lut.length, s))));
+  const m = Math.hypot(d.x, d.y) || 1;
+  return { x: d.x / m, y: d.y / m };
+}
+
+/**
+ * A C1-continuous chain of cubic Beziers through a list of waypoints.
+ *
+ * The rotation dial needs it (§4.2): a hand on a knob travels along the arc, and
+ * a single Bezier between the two endpoints cuts the chord — leaving the dial
+ * entirely, which is both impossible for a hand and an immediate tell. The
+ * waypoints come from the widget's geometry, never from the agent.
+ *
+ * Catmull-Rom tangents rather than a fitted spline: the waypoints are *on* the
+ * intended path by construction, so there is nothing to fit, and Catmull-Rom
+ * passes through every one of them with continuous tangents. The chain is then
+ * sampled into one arc-length table so the timing stage sees exactly the same
+ * interface a straight reach gives it.
+ */
+export class PolyBezierLut implements CurveLut {
+  private readonly xs: Float64Array;
+  private readonly ys: Float64Array;
+  private readonly ss: Float64Array;
+  readonly length: number;
+
+  constructor(points: readonly Point[], samplesPerSegment = 128) {
+    if (points.length < 2) throw new Error('PolyBezierLut: need at least two points');
+    const segments = catmullRomSegments(points);
+    const n = segments.length * samplesPerSegment + 1;
+    this.xs = new Float64Array(n);
+    this.ys = new Float64Array(n);
+    this.ss = new Float64Array(n);
+
+    let k = 0;
+    let acc = 0;
+    let prev = bezierAt(segments[0], 0);
+    this.xs[0] = prev.x;
+    this.ys[0] = prev.y;
+    this.ss[0] = 0;
+    k++;
+
+    for (const seg of segments) {
+      for (let i = 1; i <= samplesPerSegment; i++) {
+        const p = bezierAt(seg, i / samplesPerSegment);
+        acc += Math.hypot(p.x - prev.x, p.y - prev.y);
+        this.xs[k] = p.x;
+        this.ys[k] = p.y;
+        this.ss[k] = acc;
+        prev = p;
+        k++;
+      }
+    }
+    this.length = acc;
+  }
+
+  private indexAt(s: number): { i: number; f: number } {
+    const n = this.ss.length;
+    if (s <= 0) return { i: 0, f: 0 };
+    if (s >= this.length) return { i: n - 2, f: 1 };
+    let lo = 0;
+    let hi = n - 1;
+    while (hi - lo > 1) {
+      const mid = (lo + hi) >> 1;
+      if (this.ss[mid] <= s) lo = mid;
+      else hi = mid;
+    }
+    const span = this.ss[hi] - this.ss[lo];
+    return { i: lo, f: span > 0 ? (s - this.ss[lo]) / span : 0 };
+  }
+
+  pointAt(s: number): Point {
+    // Outside the path, extrapolate along the terminal tangent — the same
+    // contract ArcLut offers, and what makes overshoot representable.
+    if (s < 0 || s > this.length) {
+      const atEnd = s > this.length;
+      const base = atEnd
+        ? { x: this.xs[this.xs.length - 1], y: this.ys[this.ys.length - 1] }
+        : { x: this.xs[0], y: this.ys[0] };
+      const t = this.tangentAt(atEnd ? this.length : 0);
+      const excess = atEnd ? s - this.length : s;
+      return { x: base.x + t.x * excess, y: base.y + t.y * excess };
+    }
+    const { i, f } = this.indexAt(s);
+    return {
+      x: this.xs[i] + f * (this.xs[i + 1] - this.xs[i]),
+      y: this.ys[i] + f * (this.ys[i + 1] - this.ys[i]),
+    };
+  }
+
+  tangentAt(s: number): Point {
+    const { i } = this.indexAt(Math.max(0, Math.min(this.length, s)));
+    const dx = this.xs[i + 1] - this.xs[i];
+    const dy = this.ys[i + 1] - this.ys[i];
+    const m = Math.hypot(dx, dy) || 1;
+    return { x: dx / m, y: dy / m };
+  }
+}
+
+/** Catmull-Rom control points, endpoint-duplicated at both ends. */
+function catmullRomSegments(pts: readonly Point[]): Bezier[] {
+  const p = [pts[0], ...pts, pts[pts.length - 1]];
+  const out: Bezier[] = [];
+  for (let i = 1; i < p.length - 2; i++) {
+    const p0 = p[i - 1];
+    const p1 = p[i];
+    const p2 = p[i + 1];
+    const p3 = p[i + 2];
+    out.push({
+      p0: p1,
+      c1: { x: p1.x + (p2.x - p0.x) / 6, y: p1.y + (p2.y - p0.y) / 6 },
+      c2: { x: p2.x - (p3.x - p1.x) / 6, y: p2.y - (p3.y - p1.y) / 6 },
+      p3: p2,
+    });
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------
 // Drift
 // ---------------------------------------------------------------------------
 

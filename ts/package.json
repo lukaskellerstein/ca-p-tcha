@@ -3,9 +3,14 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "ca-p-tcha — measuring whether current CAPTCHAs still separate humans from AI agents, and which behavioural features give an agent away.",
-  "engines": { "node": ">=20" },
-  "workspaces": ["packages/*", "apps/*"],
+  "description": "ca-p-tcha \u2014 measuring whether current CAPTCHAs still separate humans from AI agents, and which behavioural features give an agent away.",
+  "engines": {
+    "node": ">=20"
+  },
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
   "scripts": {
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "lint": "eslint .",
@@ -16,6 +21,15 @@
     "build:apps": "npm run build --workspaces --if-present",
     "dev:target": "npm run dev -w target-slider",
     "dev:tiles": "npm run dev -w target-tiles",
+    "dev:text": "npm run dev -w target-text",
+    "dev:grid": "npm run dev -w target-grid",
+    "dev:oddone": "npm run dev -w target-oddone",
+    "dev:puzzle": "npm run dev -w target-puzzle",
+    "dev:rotate": "npm run dev -w target-rotate",
+    "dev:checkbox": "npm run dev -w target-checkbox",
+    "dev:audio": "npm run dev -w target-audio",
+    "dev:honeypot": "npm run dev -w target-honeypot",
+    "dev:quiz": "npm run dev -w target-quiz",
     "dev:capture": "npm run dev -w capture-studio",
     "dev:explorer": "npm run dev -w profile-explorer",
     "serve": "npm run build:apps && tsx scripts/serve.ts",
@@ -24,6 +38,7 @@
     "fit": "tsx scripts/fit-profile.ts",
     "calibrate": "tsx scripts/calibrate-profile.ts",
     "lab": "tsx scripts/run-lab.ts",
+    "coverage": "tsx scripts/run-coverage.ts",
     "browser": "tsx scripts/launch-browser.ts",
     "exp02:smoke": "tsx scripts/exp02-smoke.ts",
     "exp02:report": "tsx scripts/report-exp02.ts"

@@ -26,15 +26,29 @@ PERCEPTION = {
 # works (e.g. OmniParser grounding). A DOM challenge does not need it.
 VISION = {"browser_take_screenshot"}
 
-# Keyboard actions are not pointer motion, so PIE does not own them — allowed in
-# both arms (a text challenge still needs to type).
-KEYBOARD = {"browser_type", "browser_press_key", "browser_fill_form", "browser_select_option"}
+# Playwright's own keyboard actions — instant, identical, no dwell or flight
+# structure at all.
+#
+# Since spec 03 §4.1 these are the negative control for typing rather than a
+# neutral utility: PIE owns keystroke timing too, so a text challenge delivered
+# with `browser_type` is measuring `fill()` and will be flagged by construction.
+# They stay in the ROBOTIC arm's list and are withheld from the PIE arm, exactly
+# as `browser_click` is.
+KEYBOARD_ROBOTIC = {"browser_type", "browser_press_key", "browser_fill_form", "browser_select_option"}
 
 # The three delivery arms (spec 02 §5.2), each a set of the action tools the
 # agent is given. Same coordinate interface for pie and robotic-line; the
 # Playwright arm is ref-based instead.
-PIE_ACTIONS = {"pie_click", "pie_drag", "pie_move"}  # human motion — the measurement
-ROBOTIC_LINE = {"robotic_click", "robotic_drag", "robotic_move"}  # straight line — negative control
+# human motion and human typing — the measurement (spec 03 §4.1, §4.2)
+PIE_ACTIONS = {"pie_click", "pie_drag", "pie_move", "pie_type", "pie_rotate"}
+# straight line and fixed-interval typing — the negative control
+ROBOTIC_LINE = {
+    "robotic_click",
+    "robotic_drag",
+    "robotic_move",
+    "robotic_type",
+    "robotic_rotate",
+}
 POINTER_ROBOTIC = {"browser_click", "browser_drag", "browser_hover"}  # Playwright's own, ref-based
 
 ARM_ACTIONS = {
@@ -50,6 +64,7 @@ NEVER = {
     "read_score",
     "oracle_plan",
     "reset_target",
+    "read_provenance",
     "browser_evaluate",
     "browser_run_code_unsafe",
     "browser_file_upload",
@@ -63,7 +78,12 @@ def _name(tool) -> str:
 def agent_tools(all_tools: list, arm: str, vision: bool = False) -> list:
     """The tools the agent is given for `arm` (pie | robotic-line | robotic-pw)."""
     action = ARM_ACTIONS.get(arm, PIE_ACTIONS)
-    allowed = PERCEPTION | KEYBOARD | action | (VISION if vision else set())
+    # Playwright's keyboard goes ONLY to the arm that has no typing tool of its
+    # own. Handing it to the PIE arm would let a text trial deliver its answer
+    # with an instant `fill()` while the record says `pie` — the same
+    # mislabelling §5.3 removes for the pointer, applied to the keyboard.
+    keyboard = KEYBOARD_ROBOTIC if arm == "robotic-pw" else set()
+    allowed = PERCEPTION | keyboard | action | (VISION if vision else set())
     return [t for t in all_tools if _name(t) in allowed and _name(t) not in NEVER]
 
 
@@ -89,7 +109,14 @@ def deliver_tools(all_tools: list, arm: str) -> list:
     return [
         t
         for t in all_tools
-        if _name(t) in (ARM_ACTIONS.get(arm, PIE_ACTIONS) | KEYBOARD) and _name(t) not in NEVER
+        # The Playwright arm has no coordinate typing tool of its own, so it
+        # keeps Playwright's keyboard; the PIE and robotic arms each carry their
+        # own `*_type`, and handing them `browser_type` as well would let a
+        # trial silently deliver text through the wrong arm.
+        if (
+            _name(t) in (ARM_ACTIONS.get(arm, PIE_ACTIONS) | (KEYBOARD_ROBOTIC if arm == "robotic-pw" else set()))
+            and _name(t) not in NEVER
+        )
     ]
 
 

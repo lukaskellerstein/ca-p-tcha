@@ -1,25 +1,11 @@
 /**
- * The contract `LocalSliderAdapter` (@pie/lab) reads. Declared in the app
- * because the app is what fulfils it.
+ * The `window.__pie_target` contract used to be declared here, in the app that
+ * fulfils it. It is now published by `useTargetBridge` in @pie/ui, which owns
+ * the one implementation (spec 03 §3.1), and declared once by @pie/lab, which
+ * is the side that reads it.
+ *
+ * Two ambient declarations of the same property have to be textually identical
+ * types or nothing compiles, so eleven challenge apps each declaring their own
+ * would make every change to the bridge an eleven-file edit.
  */
-declare global {
-  interface Window {
-    __pie_target?: {
-      getState(): {
-        verdict: 'pass' | 'fail' | 'undetermined';
-        score: number | null;
-        features: Record<string, number> | null;
-        reached?: boolean;
-        solved: boolean;
-        /** Motion judged automated, independent of whether the answer was right. */
-        flagged: boolean;
-      };
-      reset(): void;
-      ready: boolean;
-      /** Detector version, bumped when its features or thresholds change. */
-      version?: string;
-    };
-  }
-}
-
 export {};

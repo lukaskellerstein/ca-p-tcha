@@ -7,6 +7,13 @@ Two stdio MCP servers, both attaching to the SAME browser on :4709:
 
 The PIE server is this repo's own @pie/mcp, run through `tsx` from the repo root
 so it resolves the workspace packages.
+
+This is the ONLY Playwright MCP in the repo that takes --cdp-endpoint, and the
+reason is the shared browser: PIE delivers motion into the very tab perception
+is reading, so both servers must be looking at the same one. The repo's other
+Playwright MCP — `.mcp.json`, for the Claude Code session developing this code —
+runs --isolated with a browser of its own precisely so a dev navigation can
+never land in a trial's tab.
 """
 
 import os

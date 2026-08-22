@@ -1,0 +1,18 @@
+{
+  "name": "target-quiz",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Answer the question \u2014 the positive control for the perception path.",
+  "scripts": {
+    "dev": "vite --port 4718 --strictPort",
+    "build": "vite build",
+    "preview": "vite preview --port 4718 --strictPort"
+  },
+  "dependencies": {
+    "@pie/core": "*",
+    "@pie/ui": "*",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  }
+}

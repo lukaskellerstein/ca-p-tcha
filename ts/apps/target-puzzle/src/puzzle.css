@@ -1,0 +1,47 @@
+#board {
+  position: relative;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  background: #0d1015;
+}
+#board canvas {
+  display: block;
+  position: absolute;
+  inset: 0;
+}
+#board .piece {
+  inset: auto;
+  position: absolute;
+  border-radius: 10px;
+  filter: drop-shadow(0 4px 10px rgba(0, 0, 0, 0.5));
+  pointer-events: none;
+}
+#piece-track {
+  position: relative;
+  margin-top: 14px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  touch-action: none;
+  user-select: none;
+}
+#piece-handle {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #fff;
+  display: grid;
+  place-items: center;
+  cursor: grab;
+  font-size: 18px;
+}
+#piece-handle:active {
+  cursor: grabbing;
+}
+.mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+.pass { color: var(--ok); }
+.fail { color: var(--bad); }
+.undetermined { color: var(--muted); }

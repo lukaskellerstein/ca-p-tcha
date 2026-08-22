@@ -21,17 +21,35 @@ export default tseslint.config(
     },
   },
   {
-    // §7 guardrail. Math.random() cannot be seeded, so any use of it in the
-    // library makes the reproducibility requirement unsatisfiable and hides
-    // seed reuse. Scoped to packages/: the apps do not synthesise motion.
-    files: ['packages/*/src/**/*.ts'],
+    // §7 guardrail. Math.random() cannot be seeded, so any use of it makes the
+    // reproducibility requirement unsatisfiable and hides seed reuse.
+    //
+    // It covers the challenge apps as well as the libraries, and since spec 03
+    // that is load-bearing rather than tidy: every challenge draws its instance
+    // from a seed and publishes what it drew, so a run record can replay the
+    // exact page an agent met. One Math.random() in a generator undoes that
+    // silently — the seed is still recorded, and it no longer reproduces
+    // anything. Where genuine entropy is wanted (a per-tab id, the seed itself
+    // when none was supplied) the honest call is crypto.getRandomValues, whose
+    // result is then recorded.
+    // Scoped to the *challenge* apps, not all of them: which tile the capture
+    // studio asks a human to click is UI, not generated content, and it says so
+    // where it draws. A target's content is a different matter — it is what a
+    // run record claims to be able to replay.
+    files: [
+      'packages/*/src/**/*.ts',
+      'packages/*/src/**/*.tsx',
+      'apps/target-*/src/**/*.ts',
+      'apps/target-*/src/**/*.tsx',
+    ],
     rules: {
       'no-restricted-syntax': [
         'error',
         {
           selector: "MemberExpression[object.name='Math'][property.name='random']",
           message:
-            'Math.random() is banned in the library (PIE §7). Use an explicitly seeded Rng from @pie/core.',
+            'Math.random() is banned here (PIE §7, spec 03 §3.3). Use a seeded Rng from ' +
+            '@pie/core for content, or crypto.getRandomValues for a seed you then record.',
         },
       ],
     },

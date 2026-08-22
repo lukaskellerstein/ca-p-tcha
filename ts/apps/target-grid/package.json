@@ -1,0 +1,18 @@
+{
+  "name": "target-grid",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Select every tile containing the named thing \u2014 the semantic-grid family.",
+  "scripts": {
+    "dev": "vite --port 4711 --strictPort",
+    "build": "vite build",
+    "preview": "vite preview --port 4711 --strictPort"
+  },
+  "dependencies": {
+    "@pie/core": "*",
+    "@pie/ui": "*",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  }
+}

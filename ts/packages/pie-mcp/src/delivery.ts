@@ -13,13 +13,14 @@
  */
 
 import type { Point, Sample } from '@pie/core';
-import { recorderSource } from '@pie/core';
+import { keyRecorderSource, recorderSource } from '@pie/core';
 import {
   type Box,
   type DeliveryFidelity,
   executePlan,
   type GestureStep,
   type PIEDriver,
+  type TypingFidelity,
 } from '@pie/lab';
 import type { Page } from 'playwright';
 
@@ -34,12 +35,23 @@ import type { Page } from 'playwright';
  */
 export type GestureSpec =
   | { kind: 'click'; at: Point; hitBox?: Box }
-  | { kind: 'drag'; from: Point; to: Point; grabBox?: Box }
-  | { kind: 'move'; to: Point; toBox?: Box };
+  | { kind: 'drag'; from: Point; to: Point; grabBox?: Box; via?: Point[] }
+  | { kind: 'move'; to: Point; toBox?: Box }
+  /**
+   * Text, never a key sequence with timings (spec 03 §4.1).
+   *
+   * The same rule the pointer tools follow: the agent decides *what*, PIE
+   * decides *how*. An agent that could hand over per-key timings would be
+   * emitting motor output, and the perception and motor halves would stop being
+   * separately attributable.
+   */
+  | { kind: 'type'; into: Point; text: string; intoBox?: Box };
 
 /** What one delivered gesture produced, for the record as well as the tool result. */
 export type Delivered = {
   fidelity: DeliveryFidelity | null;
+  /** Typed fields are checked against the keystroke recorder instead (§4.1). */
+  typingFidelity: TypingFidelity | null;
   /** What the page's own recorder saw — the trace a detector would score. */
   delivered: Sample[];
   /** What the engine intended to send. */
@@ -70,11 +82,44 @@ export function stepFor(spec: GestureSpec): GestureStep {
         grab: spec.from,
         grabBox: spec.grabBox,
         to: spec.to,
-        label: 'pie_drag',
+        via: spec.via,
+        label: spec.via?.length ? 'pie_rotate' : 'pie_drag',
       };
     case 'move':
       return { kind: 'move', to: spec.to, toBox: spec.toBox, label: 'pie_move' };
+    case 'type':
+      return {
+        kind: 'type',
+        into: spec.into,
+        intoBox: spec.intoBox,
+        text: spec.text,
+        label: 'pie_type',
+      };
   }
+}
+
+/**
+ * Waypoints along an arc, from the dial geometry the agent perceived.
+ *
+ * Derived HERE rather than accepted from the agent (spec 03 §4.2). The agent
+ * says "turn the knob to upright" and describes where the dial is; if it could
+ * pass the waypoints itself it would be shaping the path, and the seam would be
+ * gone.
+ */
+export function arcVia(
+  centre: Point,
+  radius: number,
+  fromAngle: number,
+  toAngle: number,
+): Point[] {
+  const sweep = toAngle - fromAngle;
+  const n = Math.max(1, Math.min(12, Math.round(Math.abs(sweep) / (Math.PI / 12))));
+  const out: Point[] = [];
+  for (let i = 1; i < n; i++) {
+    const a = fromAngle + (sweep * i) / n;
+    out.push({ x: centre.x + radius * Math.cos(a), y: centre.y + radius * Math.sin(a) });
+  }
+  return out;
 }
 
 /**
@@ -91,9 +136,13 @@ export async function deliver(
   spec: GestureSpec,
 ): Promise<Delivered> {
   await page.evaluate(recorderSource());
-  const { delivery, intended, delivered } = await executePlan(page, driver, [stepFor(spec)]);
+  await page.evaluate(keyRecorderSource());
+  const { delivery, typing, intended, delivered } = await executePlan(page, driver, [
+    stepFor(spec),
+  ]);
   return {
     fidelity: delivery[0] ?? null,
+    typingFidelity: typing[0] ?? null,
     delivered: delivered[0] ?? [],
     intended: intended[0] ?? [],
   };

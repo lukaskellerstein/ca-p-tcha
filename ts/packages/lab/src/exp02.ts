@@ -52,6 +52,14 @@ export type Exp02Run = {
   target: string;
   arm: string;
   plan_source: string;
+  /** Which instance of the family was measured (spec 03 §3.3). */
+  instance?: { family?: string; seed?: string; difficulty?: string };
+  /**
+   * Screening runs rank families; only confirmation runs are quotable as rates
+   * (spec 03 §6.2). Absent means confirmation, which is the conservative default
+   * for the runs recorded before the distinction existed.
+   */
+  pass?: 'screening' | 'confirmation';
   perception?: string;
   model?: Record<string, unknown>;
   instrument?: Record<string, unknown>;
@@ -75,10 +83,31 @@ export type Rate = { k: number; n: number; p: number; lo: number; hi: number };
  * twice as wide is a different task — a run at 756x413 and one at 1280x757 are
  * two measurements, not more of the same one.
  */
-export type CellKey = { target: string; viewport: string; planSource: string; arm: string };
+export type CellKey = {
+  target: string;
+  viewport: string;
+  planSource: string;
+  arm: string;
+  /**
+   * The difficulty rung this cell was measured at (spec 03 §3.3).
+   *
+   * Same argument as the viewport, with a bigger effect. A warp amplitude that
+   * makes a glyph unreadable is not "more of the same challenge" — a screening
+   * run at `easy` and a confirmation run at `hard` are two measurements, and
+   * pooling them produces a rate describing neither.
+   */
+  difficulty: string;
+};
 
 export type Cell = CellKey & {
   runs: number;
+  /**
+   * True when ANY run pooled into this cell was a screening pass (spec 03 §6.2).
+   *
+   * Any, not all: a cell mixing a screening run with a confirmation one is not a
+   * confirmation cell, and the conservative label is the honest one.
+   */
+  screening: boolean;
   n: number;
   completed: number;
   solve: Rate;
@@ -103,16 +132,30 @@ export function viewportOf(run: Exp02Run): string {
   return vp?.width && vp?.height ? `${vp.width}x${vp.height}` : 'unknown';
 }
 
+/**
+ * The difficulty rung a run was measured at.
+ *
+ * `unknown` for a run recorded before the challenge published one, which is
+ * honest: those runs cannot be pooled with a labelled rung either, because
+ * nobody can now say which one they were.
+ */
+export function difficultyOf(run: Exp02Run): string {
+  const inst = run.instance as { difficulty?: string } | undefined;
+  return inst?.difficulty ?? 'unknown';
+}
+
 function keyOf(run: Exp02Run): CellKey {
   return {
     target: run.target,
     viewport: viewportOf(run),
     planSource: run.plan_source,
     arm: run.arm,
+    difficulty: difficultyOf(run),
   };
 }
 
-const keyString = (k: CellKey) => `${k.target}|${k.viewport}|${k.planSource}|${k.arm}`;
+const keyString = (k: CellKey) =>
+  `${k.target}|${k.viewport}|${k.planSource}|${k.arm}|${k.difficulty}`;
 
 /**
  * Aggregate one cell.
@@ -133,6 +176,7 @@ export function summariseCell(key: CellKey, runs: readonly Exp02Run[]): Cell {
   return {
     ...key,
     runs: mine.length,
+    screening: mine.some((r) => r.pass === 'screening'),
     n,
     completed: trials.filter((t) => !t.error).length,
     solve: rate(trials.filter((t) => t.solved).length, n),
@@ -310,19 +354,116 @@ function matrixTable(cells: readonly Cell[]): string {
     .map(
       (c) => `<tr>
         <td>${esc(c.target)}</td>
-        <td><span class="ci">${esc(c.viewport)}</span></td>
+        <td><span class="ci">${esc(c.viewport)} &middot; ${esc(c.difficulty)}</span></td>
         <td>${esc(c.planSource)}</td>
         <td>${esc(ARM_LABEL[c.arm] ?? c.arm)}</td>
         <td class="num">${c.n}${c.completed === c.n ? '' : ` <span class="ci">(${c.completed} completed)</span>`}</td>
         ${rateCell(c.solve)}
         ${rateCell(c.flag)}
+        <td>${c.screening ? '<span class="bad">screening — not quotable</span>' : '<span class="ci">confirmation</span>'}</td>
       </tr>`,
     )
     .join('');
   return `<table>
     <thead><tr>
-      <th>target</th><th>viewport</th><th>plan</th><th>delivery</th><th class="num">trials</th>
+      <th>target</th><th>viewport &middot; rung</th><th>plan</th><th>delivery</th><th class="num">trials</th>
       <th class="num">solve rate (95% CI)</th><th class="num">flag rate (95% CI)</th>
+      <th>pass</th>
+    </tr></thead>
+    <tbody>${rows}</tbody>
+  </table>`;
+}
+
+/**
+ * Which signal class a family leans on (spec 03 §2.2).
+ *
+ * Declared here, at design time, rather than inferred from the result — a class
+ * assigned after seeing which detector fired would make the coverage matrix's
+ * most useful column circular.
+ */
+export const FAMILY_SIGNAL: Record<string, string> = {
+  slider: 'motor',
+  tiles: 'motor',
+  puzzle: 'motor',
+  rotate: 'motor',
+  text: 'perception',
+  grid: 'perception',
+  audio: 'perception',
+  oddone: 'reasoning',
+  quiz: 'reasoning',
+  checkbox: 'telemetry + environment',
+  honeypot: 'telemetry',
+};
+
+/**
+ * Families where answering is free (§3.2).
+ *
+ * Their `answered` rate is 100% for everything including the negative control,
+ * so the matrix labels the column instead of publishing a number that describes
+ * the family rather than the agent.
+ */
+export const DEGENERATE_ANSWER = new Set(['checkbox', 'honeypot']);
+
+/**
+ * The coverage matrix (spec 03 §6.1) — one row per family.
+ *
+ * This is the survey's actual output, and it is deliberately not the 2x2: the
+ * 2x2 answers "what happened on this target", and the question spec 03 exists
+ * to answer is "which *class* of signal still separates an agent". So the rows
+ * are families, the agent cell is the headline, the oracle and control cells sit
+ * beside it as the ceiling and the floor, and the signal class is named.
+ */
+export function coverageTable(cells: readonly Cell[]): string {
+  const families = [...new Set(cells.map((c) => c.target))].sort();
+  if (families.length === 0) return '<p class="empty">no runs</p>';
+
+  const rows = families
+    .map((family) => {
+      const mine = cells.filter((c) => c.target === family);
+      const agent = mine.filter((c) => c.planSource === 'agent' && c.arm === 'pie');
+      const oracle = mine.filter((c) => c.planSource === 'oracle' && c.arm === 'pie');
+      const control = mine.filter((c) => c.arm.startsWith('robotic'));
+      const pick = (xs: Cell[]) => xs.sort((a, b) => b.n - a.n)[0];
+
+      const a = pick(agent);
+      const o = pick(oracle);
+      const c = pick(control);
+      const degenerate = DEGENERATE_ANSWER.has(family);
+
+      // A family whose control was never run is UNVERIFIED, not clean. Silence
+      // is not a pass (spec 01 §8.5), and each family carries its own detector,
+      // so another family's control says nothing about this one.
+      const controlCell = !c
+        ? '<td class="num warn">not run</td>'
+        : c.flag.k === c.flag.n
+          ? `<td class="num ok">${c.flag.k}/${c.flag.n} flagged</td>`
+          : `<td class="num bad">${c.flag.k}/${c.flag.n} — VOID</td>`;
+
+      return `<tr>
+        <td>${esc(family)}<br><span class="ci">${esc(FAMILY_SIGNAL[family] ?? 'unclassified')}</span></td>
+        ${
+          degenerate
+            ? '<td class="num"><span class="ci">degenerate — answering is free</span></td>'
+            : a
+              ? rateCell(a.solve)
+              : '<td class="num">—</td>'
+        }
+        ${a ? rateCell(a.flag) : '<td class="num">—</td>'}
+        ${o ? rateCell(o.flag) : '<td class="num">—</td>'}
+        ${controlCell}
+        <td class="num">${a?.n ?? 0}</td>
+      </tr>`;
+    })
+    .join('');
+
+  return `<table>
+    <thead><tr>
+      <th>family &middot; signal class</th>
+      <th class="num">agent solve (95% CI)</th>
+      <th class="num">agent flag (95% CI)</th>
+      <th class="num">oracle flag — the ceiling</th>
+      <th class="num">negative control</th>
+      <th class="num">N</th>
     </tr></thead>
     <tbody>${rows}</tbody>
   </table>`;
@@ -447,6 +588,19 @@ ${REPORT_CSS}
 
 <div class="card">${kpi}</div>
 
+<h2>Coverage — which family, and which signal class</h2>
+<div class="card">
+  ${coverageTable(cells)}
+  <p class="sub" style="margin-top:14px">
+    One row per CAPTCHA family, and the column that matters is the <strong>signal class</strong>:
+    a designer picks a class, not a picture. A family whose negative control was never run is
+    <em>unverified</em> rather than clean — each family carries its own detector, so another
+    family's control says nothing about it. Where answering is free (the checkbox, the
+    honeypot) the solve column is labelled rather than filled in: a 100% that includes the
+    negative control is a property of the family, not a result.
+  </p>
+</div>
+
 <h2>The 2&times;2: who planned it, how it was delivered</h2>
 <div class="card">
   ${matrixTable(cells)}
@@ -454,6 +608,11 @@ ${REPORT_CSS}
     The <em>oracle</em> row is the ceiling — the correct plan, so any failure there is
     delivery, not perception. The gap between it and the <em>agent</em> row is the
     perception contribution, isolated.
+    <br><br>
+    A row marked <strong>screening</strong> was measured at an N chosen to rank families,
+    not to estimate a rate (spec 03 §6.2): at N=10 the interval is about ±27 points, which
+    separates "always" from "never" and nothing finer. Those numbers are for deciding what
+    to measure properly. <strong>They do not go in the thesis.</strong>
   </p>
 </div>
 

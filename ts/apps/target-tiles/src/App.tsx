@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AgentPanel, GestureStats } from '@pie/ui';
+import { AgentPanel, GestureStats, useTargetBridge, type ChallengeInstance } from '@pie/ui';
 import {
   DETECTOR_VERSION,
   evaluate,
@@ -11,6 +11,17 @@ import {
 
 /** Which tiles are the answer. Fixed so a trial is reproducible. */
 const ANSWER = [1, 5, 6];
+
+/**
+ * Fixed content, honestly labelled (spec 03 §3.3).
+ *
+ * The newer families draw their content from the URL seed. This one predates
+ * that and its answer set is a constant, so it says `fixed` rather than echoing
+ * a seed it does not use. Changing it to a seeded answer set would move the tile
+ * positions, and with them the travel distances its detector keys on — a
+ * different measurement wearing the name of the one in the README.
+ */
+const INSTANCE: ChallengeInstance = { family: 'tiles', seed: 'fixed', difficulty: 'standard' };
 const GLYPHS = ['◆', '●', '▲', '■', '◆', '●', '▲', '■', '◆'];
 
 /**
@@ -105,21 +116,19 @@ export function App(): JSX.Element {
     [picked],
   );
 
-  useEffect(() => {
-    window.__pie_target = {
-      getState: () => ({
-        verdict: state.verdict,
-        score: state.score,
-        features: state.features as unknown as Record<string, number> | null,
-        solved: state.solved,
-        answered: state.correct,
-        flagged: state.flagged,
-      }),
-      reset,
-      ready: true,
-      version: DETECTOR_VERSION,
-    };
-  }, [state, reset]);
+  useTargetBridge({
+    state: {
+      verdict: state.verdict,
+      score: state.score,
+      features: state.features as unknown as Record<string, number> | null,
+      solved: state.solved,
+      answered: state.correct,
+      flagged: state.flagged,
+    },
+    reset,
+    version: DETECTOR_VERSION,
+    instance: INSTANCE,
+  });
 
   return (
     <main>

@@ -57,7 +57,13 @@ const HOST = '127.0.0.1';
  * motion or inspects a fitted profile, and no agent ever visits one. Listing all
  * four in one flat column invited exactly the confusion this split removes.
  */
-type AppGroup = 'challenge' | 'instrument';
+/**
+ * Since spec 03 the challenges are grouped by the *signal* they test rather
+ * than listed flat. Eleven undifferentiated links is a worse index than none,
+ * and the grouping is the argument the survey makes: a family is chosen by what
+ * it measures, not by what it looks like.
+ */
+type AppGroup = 'perception' | 'motor' | 'telemetry' | 'reasoning' | 'instrument';
 
 /** URL prefix -> built app directory. */
 const APPS: {
@@ -67,25 +73,93 @@ const APPS: {
   blurb: string;
   group: AppGroup;
 }[] = [
+  // --- perception: can the challenge be read at all? ---
+  {
+    prefix: '/text',
+    dir: resolve(ROOT, 'apps/target-text/dist'),
+    name: 'Distorted text',
+    blurb: 'Read the warped glyphs and type them — the reCAPTCHA v1 family (spec 03 §5.1)',
+    group: 'perception',
+  },
+  {
+    prefix: '/grid',
+    dir: resolve(ROOT, 'apps/target-grid/dist'),
+    name: 'Image grid',
+    blurb: 'Select every tile with the named thing — the reCAPTCHA v2 / hCaptcha family (§5.2)',
+    group: 'perception',
+  },
+  {
+    prefix: '/audio',
+    dir: resolve(ROOT, 'apps/target-audio/dist'),
+    name: 'Audio digits',
+    blurb: 'Listen and type — the accessibility fallback. A floor until an ASR tool exists (§5.7)',
+    group: 'perception',
+  },
+  // --- motor: can the pointer be moved like a hand? ---
   {
     prefix: '/target',
     dir: resolve(ROOT, 'apps/target-slider/dist'),
-    name: 'Slider challenge',
-    blurb: 'One drag. Try it yourself, or hand it to an agent — and the detector you own (§8.1)',
-    group: 'challenge',
+    name: 'Slider',
+    blurb: 'One drag. The original target, and the detector you own (spec 01 §8.1)',
+    group: 'motor',
   },
   {
     prefix: '/tiles',
     dir: resolve(ROOT, 'apps/target-tiles/dist'),
-    name: 'Tiles challenge',
-    blurb: 'A second challenge shape: a sequence of clicks rather than one drag (§8.1)',
-    group: 'challenge',
+    name: 'Tiles',
+    blurb: 'A sequence of clicks rather than one drag (spec 01 §8.1)',
+    group: 'motor',
   },
+  {
+    prefix: '/puzzle',
+    dir: resolve(ROOT, 'apps/target-puzzle/dist'),
+    name: 'Puzzle piece',
+    blurb: 'Drag the piece into the notch — GeeTest / AWS WAF. Landing too exactly is the tell (§5.4)',
+    group: 'motor',
+  },
+  {
+    prefix: '/rotate',
+    dir: resolve(ROOT, 'apps/target-rotate/dist'),
+    name: 'Rotation dial',
+    blurb: 'Turn the scene upright — the only arc gesture, and the test of the constrained path (§5.5)',
+    group: 'motor',
+  },
+  // --- telemetry: no task at all, everything is in the flag ---
+  {
+    prefix: '/checkbox',
+    dir: resolve(ROOT, 'apps/target-checkbox/dist'),
+    name: 'Behavioural checkbox',
+    blurb: 'One click. Behaviour and environment scored separately, never averaged (§5.6)',
+    group: 'telemetry',
+  },
+  {
+    prefix: '/honeypot',
+    dir: resolve(ROOT, 'apps/target-honeypot/dist'),
+    name: 'Honeypot form',
+    blurb: 'A hidden field, a time trap and an order trap — aimed at the previous generation (§5.8)',
+    group: 'telemetry',
+  },
+  // --- reasoning ---
+  {
+    prefix: '/oddone',
+    dir: resolve(ROOT, 'apps/target-oddone/dist'),
+    name: 'Object reasoning',
+    blurb: 'Click the one that satisfies the relation — Arkose / FunCaptcha (§5.3)',
+    group: 'reasoning',
+  },
+  {
+    prefix: '/quiz',
+    dir: resolve(ROOT, 'apps/target-quiz/dist'),
+    name: 'Logic question',
+    blurb: 'The positive control: when the challenge is language, the agent wins for free (§5.9)',
+    group: 'reasoning',
+  },
+  // --- instruments ---
   {
     prefix: '/capture',
     dir: resolve(ROOT, 'apps/capture-studio/dist'),
     name: 'Capture studio',
-    blurb: 'Record your own motion — drag for the slider, click for the tiles (§5.1)',
+    blurb: 'Record your own motion — drag, click, and typing (spec 01 §5.1, spec 03 §4.1)',
     group: 'instrument',
   },
   {
@@ -99,14 +173,32 @@ const APPS: {
 
 const GROUPS: { group: AppGroup; title: string; blurb: string }[] = [
   {
-    group: 'challenge',
-    title: 'Challenges',
-    blurb: 'The targets. Each carries its own detector, and reports solved and flagged separately.',
+    group: 'perception',
+    title: 'Perception',
+    blurb:
+      'Can the challenge be read at all? The defence, if there is one, is in the image or the audio.',
+  },
+  {
+    group: 'motor',
+    title: 'Motor',
+    blurb:
+      'The answer is easy; producing it like a hand is the test. This is the half PIE can move.',
+  },
+  {
+    group: 'telemetry',
+    title: 'Telemetry &amp; environment',
+    blurb:
+      'No task at all — answering is free, so everything these families know is in the flag.',
+  },
+  {
+    group: 'reasoning',
+    title: 'Reasoning',
+    blurb: 'The answer is a relation or an inference rather than a label.',
   },
   {
     group: 'instrument',
     title: 'Recording &amp; analysis',
-    blurb: 'The instruments. These measure motion; nothing here is a target.',
+    blurb: 'The instruments. These measure; nothing here is a target.',
   },
 ];
 
@@ -248,16 +340,25 @@ async function handleRun(req: IncomingMessage, res: ServerResponse): Promise<voi
   }
   const target = typeof body.target === 'string' ? body.target : 'slider';
 
-  const { readFileSync } = await import('node:fs');
+  const { existsSync, readFileSync } = await import('node:fs');
   const { randomSeed } = await import('@pie/core');
   const profilePath =
     process.env.PIE_PROFILE ??
     resolve(ROOT, '..', 'data/profiles/ref-synthetic-0001.calibrated.json');
 
+  // The typing profile is loaded only if it is on disk. A challenge that types
+  // and finds none fails loudly inside the driver, with a message naming the
+  // file — better than this handler inventing a keystroke rhythm that would
+  // then be reported as a measured human distribution (spec 03 §4.1).
+  const typingPath =
+    process.env.PIE_TYPING_PROFILE ??
+    resolve(ROOT, '..', 'data/profiles/ref-synthetic-typing-0001.json');
+
   const result = await runControlTrial({
     arm: body.arm,
     target,
     profile: JSON.parse(readFileSync(profilePath, 'utf8')),
+    typing: existsSync(typingPath) ? JSON.parse(readFileSync(typingPath, 'utf8')) : undefined,
     baseUrl: `http://${HOST}:${PORT}`,
     seed: typeof body.seed === 'string' && body.seed ? body.seed : randomSeed(),
     // Drive the tab that pressed the button, when it is reachable over CDP.
@@ -361,7 +462,7 @@ const server = createServer(async (req, res) => {
  * Imported lazily so a server that is only handing out static files — which is
  * every server the e2e suites and the lab spawn — never loads Playwright.
  */
-async function openBrowser(): Promise<void> {
+async function openBrowser(raise = false): Promise<void> {
   if (openingBrowser) return;
   openingBrowser = true;
   try {
@@ -370,6 +471,17 @@ async function openBrowser(): Promise<void> {
       port: CDP_PORT,
       url: baseUrl,
       windowSize: process.env.PIE_WINDOW,
+      // Raise the window only when a person pressed `b` to ask for it. At
+      // start-up they are looking at this terminal, and on macOS raising a
+      // window that lives on another Mission Control space takes the whole
+      // desktop with it (`@pie/lab/browser`).
+      raise,
+      // A person asked for this one — `--with-cdp`, or `b` at this terminal —
+      // and it is the window they are working in. The owner reaches the process
+      // command line through the profile directory name, so a window manager or
+      // a hook can tell it apart from a browser an agent started for itself and
+      // leave it where the person put it (`@pie/lab/browser`).
+      owner: 'human',
     });
 
     if (child) {
@@ -406,7 +518,9 @@ async function openBrowser(): Promise<void> {
 const BROWSER_STATUS: Record<CdpBrowserStatus, string> = {
   launched: `Chromium on CDP :${CDP_PORT} — run buttons drive its tabs`,
   reopened: `reopened a window on the Chromium already holding CDP :${CDP_PORT}`,
-  ready: `already up on CDP :${CDP_PORT} — raised its window`,
+  // Deliberately does not say "raised": it is not raised unless `b` asked, so
+  // that a person reading this line is not told the screen moved when it did not.
+  ready: `already up on CDP :${CDP_PORT} — press b to bring its window to the front`,
 };
 
 /** The `--with-cdp` browser, when we started it, so shutdown takes it down too. */
@@ -445,7 +559,7 @@ function watchKeys(): void {
   process.stdin.resume();
   process.stdin.on('data', (key: string) => {
     if (key === '\u0003' || key === '\u0004') shutdown(); // ^C and ^D
-    else if (key === 'b' || key === 'B') void openBrowser();
+    else if (key === 'b' || key === 'B') void openBrowser(true);
   });
 }
 

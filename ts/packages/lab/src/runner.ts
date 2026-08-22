@@ -19,15 +19,36 @@
  * adapter returns, one gesture at a time, and verifies each one.
  */
 
-import { analyze, recorderSource, trimToMovement } from '@pie/core';
-import type { CalibratedProfile, GestureKind, Manifest, Point, RawTrace, Sample } from '@pie/core';
+import { analyze, keyRecorderSource, recorderSource, trimToMovement, typingStats } from '@pie/core';
+import type {
+  CalibratedProfile,
+  GestureKind,
+  KeyEvent,
+  Manifest,
+  Point,
+  RawTrace,
+  Sample,
+  TypingManifest,
+  TypingProfile,
+} from '@pie/core';
 import type { Browser, Page } from 'playwright';
 import { PIEDriver, type ProfileSet } from './driver.js';
 import { linearConstantVelocity } from './baselines.js';
-import type { GestureStep, TargetAdapter, Verdict } from './adapter.js';
+import type { ChallengeInstance, GestureStep, PlanGestureKind, TargetAdapter, Verdict } from './adapter.js';
 
 /** §8.5 tolerances. */
 export const DELIVERY_TOLERANCE = { peakVelocity: 0.1, duration: 0.05 } as const;
+
+/**
+ * The same idea for keystrokes (spec 03 §4.1).
+ *
+ * Looser than the pointer bound, and deliberately: a key event is a single
+ * discrete dispatch rather than one of ~60 samples in a paced stream, so one
+ * late round trip moves a mean that has far fewer terms to average it out. The
+ * bound is on the *means* of dwell and flight, which is what the profile is
+ * fitted on and what a detector reads.
+ */
+export const TYPING_TOLERANCE = { dwellMean: 0.15, flightMean: 0.15 } as const;
 
 export type DeliveryStats = {
   duration_ms: number;
@@ -41,13 +62,36 @@ export type DeliveryFidelity = {
   /** Which gesture in the plan this is, and what the adapter called it. */
   step: number;
   label: string;
-  kind: GestureKind;
+  kind: PlanGestureKind;
   intended: DeliveryStats;
   delivered: DeliveryStats;
   peak_velocity_rel_error: number;
   duration_rel_error: number;
   /** Fraction of intended samples the page actually saw. */
   sample_retention: number;
+  within_tolerance: boolean;
+};
+
+export type TypingStats = ReturnType<typeof typingStats>;
+
+/** The closed-loop check for a typed field (spec 03 §4.1). */
+export type TypingFidelity = {
+  step: number;
+  label: string;
+  /**
+   * Which typing model delivered it (spec 03 §7).
+   *
+   * The arm already implies it, but implication is not a record: a text trial
+   * whose answer was filled instantly must never be counted as modelled typing,
+   * and the way to guarantee that is for the row itself to say which it was.
+   */
+  mode: 'pie' | 'robotic';
+  intended: TypingStats;
+  delivered: TypingStats;
+  dwell_mean_rel_error: number;
+  flight_mean_rel_error: number;
+  /** Fraction of intended keystrokes the page actually saw. */
+  keystroke_retention: number;
   within_tolerance: boolean;
 };
 
@@ -58,9 +102,24 @@ export type TrialResult = {
   kind: 'pie' | 'negative-control';
   verdict: Verdict;
   score: number | null;
+  /**
+   * The two outcomes, kept apart (spec 03 §3.2).
+   *
+   * Null means the target did not report it, which is not the same as `false`.
+   * Recording only `verdict` hid every detector that flags on a decisive fact
+   * rather than on a weighted score.
+   */
+  answered: boolean | null;
+  flagged: boolean | null;
   detector_features: Record<string, number> | null;
-  /** One entry per gesture in the plan. */
+  /** Which instance of the family was on screen (spec 03 §3.3). */
+  instance: ChallengeInstance | null;
+  /** The detector that judged it (spec 02 §7.3). */
+  detector_version: string | null;
+  /** One entry per pointer gesture in the plan. */
   delivery: DeliveryFidelity[];
+  /** One entry per typed field. */
+  typing: TypingFidelity[];
   /** The gestures that were sent, in plan order. */
   intended: Sample[][];
   delivered: Sample[][];
@@ -78,10 +137,39 @@ function statsOf(samples: readonly Sample[]): DeliveryStats {
   };
 }
 
+/**
+ * Diff an intended key sequence against what the page saw.
+ *
+ * Null when the page saw too little to compare — which is itself a finding and
+ * is recorded as a missing check rather than as a pass. A typing detector that
+ * scores an empty field has scored nothing.
+ */
+export function compareTyping(
+  intended: TypingManifest,
+  delivered: readonly KeyEvent[],
+  meta: { step: number; label: string; mode: 'pie' | 'robotic' },
+): TypingFidelity | null {
+  if (intended.keys.length < 2 || delivered.length < 2) return null;
+  const i = typingStats(intended.keys.map((k) => ({ key: k.key, down: k.downMs, up: k.upMs })));
+  const d = typingStats(delivered);
+  const dwellErr = Math.abs(d.dwell_mean_ms - i.dwell_mean_ms) / Math.max(1e-9, i.dwell_mean_ms);
+  const flightErr = Math.abs(d.flight_mean_ms - i.flight_mean_ms) / Math.max(1e-9, i.flight_mean_ms);
+  return {
+    ...meta,
+    intended: i,
+    delivered: d,
+    dwell_mean_rel_error: dwellErr,
+    flight_mean_rel_error: flightErr,
+    keystroke_retention: d.keystrokes / i.keystrokes,
+    within_tolerance:
+      dwellErr <= TYPING_TOLERANCE.dwellMean && flightErr <= TYPING_TOLERANCE.flightMean,
+  };
+}
+
 export function compareDelivery(
   intended: readonly Sample[],
   delivered: readonly Sample[],
-  meta: { step: number; label: string; kind: GestureKind },
+  meta: { step: number; label: string; kind: PlanGestureKind },
 ): DeliveryFidelity | null {
   if (delivered.length < 8 || intended.length < 8) return null;
   const i = statsOf(intended);
@@ -113,12 +201,24 @@ export type RunOptions = {
    * differs — so the comparison isolates the motion rather than the route.
    */
   negativeControl?: boolean;
+  /** Required by any target whose plan types (spec 03 §4.1). */
+  typing?: TypingProfile;
+  /** Viewport for every trial. Layout is part of what is being measured. */
+  viewport?: { width: number; height: number };
   onTrial?: (r: TrialResult) => void;
 };
 
-/** Install the Phase 2 recorder into every document in this context. */
+/**
+ * Install the Phase 2 recorders into every document in this context.
+ *
+ * Both of them: the pointer recorder and, since spec 03, the keystroke one.
+ * They are separate objects on `window` because they answer different
+ * questions, but there is no case where the lab wants one and not the other,
+ * and a target that types would otherwise report null fidelity for every field.
+ */
 export async function installRecorder(page: Page): Promise<void> {
   await page.addInitScript({ content: recorderSource() });
+  await page.addInitScript({ content: keyRecorderSource() });
 }
 
 /**
@@ -150,9 +250,32 @@ async function stopRecording(page: Page): Promise<Sample[]> {
   return trace?.samples ?? [];
 }
 
+async function startKeyRecording(page: Page): Promise<void> {
+  await page.evaluate(() => window.__pie_key_recorder?.start());
+}
+
+async function stopKeyRecording(page: Page): Promise<KeyEvent[]> {
+  const rec = await page.evaluate(() => window.__pie_key_recorder?.stop() ?? null);
+  return rec?.keys ?? [];
+}
+
 /** The gesture kind a plan step exercises. */
-function kindOf(step: GestureStep): GestureKind {
-  return step.kind === 'drag' ? 'drag' : step.kind === 'click' ? 'click' : 'move';
+function kindOf(step: GestureStep): PlanGestureKind {
+  switch (step.kind) {
+    case 'drag':
+      return 'drag';
+    case 'click':
+      return 'click';
+    case 'type':
+      return 'type';
+    default:
+      return 'move';
+  }
+}
+
+/** A plan step that delivers no input, and so is never scored for fidelity. */
+function isWait(step: GestureStep): step is Extract<GestureStep, { kind: 'wait' }> {
+  return step.kind === 'wait';
 }
 
 /**
@@ -164,22 +287,64 @@ export async function executePlan(
   page: Page,
   driver: PIEDriver,
   plan: readonly GestureStep[],
-): Promise<{ delivery: DeliveryFidelity[]; intended: Sample[][]; delivered: Sample[][] }> {
+): Promise<{
+  delivery: DeliveryFidelity[];
+  typing: TypingFidelity[];
+  intended: Sample[][];
+  delivered: Sample[][];
+}> {
   const delivery: DeliveryFidelity[] = [];
+  const typing: TypingFidelity[] = [];
   const intended: Sample[][] = [];
   const delivered: Sample[][] = [];
 
   for (const [i, step] of plan.entries()) {
+    // A wait is pacing, not motion: nothing is dispatched, nothing is recorded,
+    // and it contributes no fidelity row. Some challenges are time-gated and a
+    // plan with no way to say so cannot express a correct attempt (§5.7).
+    if (isWait(step)) {
+      await new Promise((r) => setTimeout(r, Math.max(0, step.ms)));
+      intended.push([]);
+      delivered.push([]);
+      continue;
+    }
+
     const kind = kindOf(step);
     const label = step.label ?? `${step.kind} ${i}`;
     let seen: Sample[] = [];
 
     const hooks = {
-      beforeGesture: () => startRecording(page, kind),
+      beforeGesture: () => startRecording(page, kind === 'type' ? 'move' : kind),
       afterGesture: async () => {
         seen = await stopRecording(page);
       },
     };
+
+    // A typed field is verified against the keystroke recorder, not the pointer
+    // one: there is no path to compare, and the thing that could go wrong is
+    // the key timing.
+    if (step.kind === 'type') {
+      const at = step.intoBox ? driver.pointInBox(step.intoBox) : step.into;
+      let keys: KeyEvent[] = [];
+      const manifest = await driver.typeInto(page, at, step.text, {
+        beforeGesture: () => startKeyRecording(page),
+        afterGesture: async () => {
+          keys = await stopKeyRecording(page);
+        },
+      });
+      intended.push([]);
+      delivered.push([]);
+      const t = compareTyping(manifest, keys, {
+        step: i,
+        label,
+        // `roboticTyping` stamps its manifest with this profile id, so the mode
+        // is read from what was actually delivered rather than from what the
+        // caller believed it had configured.
+        mode: manifest.profile_id === 'robotic' ? 'robotic' : 'pie',
+      });
+      if (t) typing.push(t);
+      continue;
+    }
 
     let manifest: Manifest;
     switch (step.kind) {
@@ -187,7 +352,29 @@ export async function executePlan(
         // The adapter may hand over a box so the grab point is randomised
         // inside the element rather than always being its exact centre (§10).
         const grab = step.grabBox ? driver.pointInBox(step.grabBox) : step.grab;
-        manifest = await driver.dragFrom(page, grab, step.to, hooks);
+
+        // Carry the grab offset through to the release point.
+        //
+        // A drag moves the ELEMENT by the pointer's displacement, so grabbing
+        // 8 px right of centre and releasing at the intended coordinate leaves
+        // the element 8 px short — every time, by exactly the jitter §10 asks
+        // for. It was invisible on the slider, whose target zone is 64 px wide,
+        // and fatal on the puzzle piece, whose tolerance is 5: measured, PIE
+        // landed 9-16 px out and missed the notch about half the time, while
+        // the generator itself lands within 1 px of whatever it is aimed at.
+        //
+        // A person grabs a handle wherever they like and still puts the piece
+        // where they meant to. This is that: the adapter says where the
+        // ELEMENT goes, and the pointer's own offset is added back.
+        const to =
+          step.grabBox === undefined
+            ? step.to
+            : {
+                x: step.to.x + (grab.x - (step.grabBox.x + step.grabBox.w / 2)),
+                y: step.to.y + (grab.y - (step.grabBox.y + step.grabBox.h / 2)),
+              };
+
+        manifest = await driver.dragFrom(page, grab, to, { ...hooks, via: step.via });
         break;
       }
       case 'click': {
@@ -210,7 +397,7 @@ export async function executePlan(
     if (f) delivery.push(f);
   }
 
-  return { delivery, intended, delivered };
+  return { delivery, typing, intended, delivered };
 }
 
 /**
@@ -229,7 +416,9 @@ export async function runTrials(
   for (let i = 0; i < trials; i++) {
     // A fresh context per trial: no cookies, no storage, no state carried from
     // the last attempt into the detector's view of this one.
-    const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    const context = await browser.newContext({
+      viewport: opts.viewport ?? { width: 1280, height: 900 },
+    });
     const page = await context.newPage();
     const result: TrialResult = {
       index: i,
@@ -238,8 +427,13 @@ export async function runTrials(
       kind: opts.negativeControl ? 'negative-control' : 'pie',
       verdict: 'undetermined',
       score: null,
+      answered: null,
+      flagged: null,
       detector_features: null,
+      instance: null,
+      detector_version: null,
       delivery: [],
+      typing: [],
       intended: [],
       delivered: [],
     };
@@ -256,6 +450,7 @@ export async function runTrials(
         seed,
         cdp: opts.cdp,
         naive: opts.negativeControl,
+        typing: opts.typing,
       });
       result.seed = seed ?? '';
 
@@ -264,6 +459,10 @@ export async function runTrials(
         // actually do it: straight constant-velocity paths, exact centres,
         // fixed delays. The plan is identical, so the comparison isolates the
         // behaviour rather than the route.
+        //
+        // Note it ignores the step's waypoints, and should: cutting the chord
+        // off a rotation dial is precisely what an unsophisticated script does,
+        // and `radial_deviation` is the feature that catches it (spec 03 §5.5).
         driver.makeGesture = (from: Point, to: Point, s: string) =>
           linearConstantVelocity(from, to, s);
       }
@@ -271,8 +470,15 @@ export async function runTrials(
       const plan = await adapter.plan(page);
       if (plan.length === 0) throw new Error(`${adapter.name}: plan is empty`);
 
+      // Which instance was on screen, read before anything is delivered: a
+      // challenge that redraws itself on submit would otherwise record the NEXT
+      // instance against this trial's result (§3.3).
+      result.instance = adapter.readInstance ? await adapter.readInstance(page) : null;
+      result.detector_version = adapter.readVersion ? await adapter.readVersion(page) : null;
+
       const run = await executePlan(page, driver, plan);
       result.delivery = run.delivery;
+      result.typing = run.typing;
       result.intended = run.intended;
       result.delivered = run.delivered;
 
@@ -282,6 +488,11 @@ export async function runTrials(
       result.verdict = await adapter.readVerdict(page);
       result.score = adapter.readScore ? await adapter.readScore(page) : null;
       result.detector_features = adapter.readFeatures ? await adapter.readFeatures(page) : null;
+      if (adapter.readOutcome) {
+        const outcome = await adapter.readOutcome(page);
+        result.answered = outcome.answered;
+        result.flagged = outcome.flagged;
+      }
     } catch (err) {
       result.error = err instanceof Error ? err.message : String(err);
     } finally {
@@ -303,16 +514,23 @@ export type TrialSummary = {
   undetermined: number;
   errors: number;
   scores: number[];
+  /** Trials the target's own detector flagged, and trials it says were answered. */
+  flagged: number;
+  answered: number;
   /** Delivery is per gesture, so these count gestures, not trials. */
   deliveryWithinTolerance: number;
   deliveryChecked: number;
   medianPeakVelocityError: number;
   medianDurationError: number;
   gesturesPerTrial: number;
+  /** Typed fields, counted separately: they are checked against a different bound. */
+  typingWithinTolerance: number;
+  typingChecked: number;
 };
 
 export function summarize(results: readonly TrialResult[]): TrialSummary {
   const all = results.flatMap((r) => r.delivery);
+  const typed = results.flatMap((r) => r.typing);
   const pv = all.map((d) => d.peak_velocity_rel_error).sort((a, b) => a - b);
   const du = all.map((d) => d.duration_rel_error).sort((a, b) => a - b);
   const mid = (xs: number[]) => (xs.length ? xs[Math.floor(xs.length / 2)] : NaN);
@@ -325,10 +543,14 @@ export function summarize(results: readonly TrialResult[]): TrialSummary {
     undetermined: results.filter((r) => r.verdict === 'undetermined').length,
     errors: results.filter((r) => r.error).length,
     scores: results.map((r) => r.score).filter((s): s is number => s !== null),
+    flagged: results.filter((r) => r.flagged === true).length,
+    answered: results.filter((r) => r.answered === true).length,
     deliveryWithinTolerance: all.filter((d) => d.within_tolerance).length,
     deliveryChecked: all.length,
     medianPeakVelocityError: mid(pv),
     medianDurationError: mid(du),
     gesturesPerTrial: results.length ? all.length / results.length : 0,
+    typingWithinTolerance: typed.filter((t) => t.within_tolerance).length,
+    typingChecked: typed.length,
   };
 }
