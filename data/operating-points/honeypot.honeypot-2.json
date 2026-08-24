@@ -1,0 +1,34 @@
+{
+  "family": "honeypot",
+  "detector_version": "honeypot-2",
+  "challenge_version": "honeypot-1",
+  "reference": {
+    "arm": "stand-in",
+    "profile_id": "ref-synthetic-0001",
+    "typing_profile_id": "ref-synthetic-typing-0001",
+    "source": "synthetic-fixture",
+    "generator": "core/capture/synthetic-human.ts + core/typing/synthetic.ts"
+  },
+  "primary_fpr": 0.05,
+  "rungs": {
+    "standard": {
+      "n": 40,
+      "n_requested": 40,
+      "lost": {
+        "errors": 0,
+        "no_telemetry": 0,
+        "null_score": 0
+      },
+      "fpr_floor": 0,
+      "degenerate_reference": false,
+      "cut_at_fpr": {
+        "0.01": 1e-9,
+        "0.05": 1e-9,
+        "0.10": 1e-9
+      },
+      "reference_score_p50": 0,
+      "reference_score_max": 0
+    }
+  },
+  "generated_by": "scripts/calibrate-detectors.ts"
+}

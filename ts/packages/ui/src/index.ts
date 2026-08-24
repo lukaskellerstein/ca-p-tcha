@@ -11,30 +11,32 @@
  * (spec 03 §3.4).
  */
 export { AgentPanel } from './AgentPanel.js';
-export { GestureStats, type GestureStatsProps, type StatSample } from './GestureStats.js';
-export { LinePlot, type LinePlotProps } from './LinePlot.js';
+export { type TargetBridge, type TargetState, useTargetBridge } from './bridge.js';
 export {
   ChallengeShell,
+  type DetectorRule,
   DetectorTable,
   VerdictLine,
-  type DetectorRule,
 } from './ChallengeShell.js';
+export { GestureStats, type GestureStatsProps, type StatSample } from './GestureStats.js';
+export { type GoCaptchaData, type GoCaptchaPhase, useGoCaptcha } from './gocaptcha.js';
 export {
+  type ChallengeInstance,
+  type ChallengeInstanceState,
   DIFFICULTIES,
+  type Difficulty,
   hashSeed,
   resolveInstance,
   useChallengeInstance,
-  type ChallengeInstance,
-  type ChallengeInstanceState,
-  type Difficulty,
 } from './instance.js';
-export { useTargetBridge, type TargetBridge, type TargetState } from './bridge.js';
+export { LinePlot, type LinePlotProps } from './LinePlot.js';
 export {
+  type DrawOptions,
   drawBackdrop,
   drawClutter,
   drawObject,
   SCENE_KINDS,
   SCENE_LABEL,
-  type DrawOptions,
   type SceneKind,
 } from './scene.js';
+export { VendorChallenge, type VendorConfig } from './VendorChallenge.js';

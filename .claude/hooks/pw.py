@@ -456,6 +456,32 @@ def disarm_mcp_placement():
     remove_rule(mcp_rule_label())
 
 
+def evict_foreign_browsers(scratch):
+    """Give back any user window the placement rule captured.
+
+    The one-shot rule cannot tell the MCP's browser from the user's at window
+    creation — same build, same app name — so a user window *created during
+    the armed seconds* lands on the scratch space (measured 2026-08-23: the
+    serve --with-cdp browser, started while a session's first browser_* call
+    was in flight). This is the correction: a browser window on the scratch
+    space that is not Claude's but has a living owner at its root (the user's
+    serve, their terminal) is theirs, and goes back to their home space,
+    unfocused. An abandoned agent browser has no living owner and stays put
+    for the cleanup to close."""
+    target = home_index()
+    if target is None:
+        target = current_space_index()
+    if scratch is None or target is None or target == scratch:
+        return
+    for window in browser_windows():
+        if window["space"] != scratch:
+            continue
+        pid = window["pid"]
+        if is_claude_browser(pid) or not _has_living_owner(pid):
+            continue
+        yabai("window", str(window["id"]), "--space", str(target))
+
+
 def sweep_stale_rules():
     """Drop every claude-pw-* rule whose owning session is gone.
 

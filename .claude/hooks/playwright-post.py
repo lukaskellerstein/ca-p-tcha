@@ -17,6 +17,9 @@ Three jobs, in order of how much damage they prevent:
    those, so this is the only hook that ever sees them. A user-opened window
    never qualifies — pw.is_claude_browser() (ancestry or launch registry, never
    argv) is the proof, which is what makes firing on every Bash call safe.
+4. The inverse sweep: a USER window the one-shot rule captured while armed is
+   given back (pw.evict_foreign_browsers) — the rule cannot tell the two
+   browsers apart at creation, so the correction lives here instead.
 """
 
 import json
@@ -44,6 +47,11 @@ def main():
         for window in pw.browser_windows():
             if window["space"] != scratch and pw.is_claude_browser(window["pid"]):
                 pw.park(window["id"], scratch)
+        # The inverse sweep: a USER window the one-shot rule captured while it
+        # was armed goes back where it came from. Runs on every trigger, so a
+        # capture self-heals on the next tool call even if this one's post
+        # never fired.
+        pw.evict_foreign_browsers(scratch)
 
     if is_browser_tool:
         pw.disarm_mcp_placement()

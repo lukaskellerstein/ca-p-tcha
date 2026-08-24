@@ -1,0 +1,19 @@
+{
+  "name": "target-recaptcha3",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "recaptcha3 — a third-party challenge we did not write.",
+  "scripts": {
+    "dev": "vite --port 4738 --strictPort",
+    "build": "vite build",
+    "preview": "vite preview --port 4738 --strictPort"
+  },
+  "dependencies": {
+    "@pie/core": "*",
+    "@pie/ui": "*",
+    "go-captcha-react": "1.0.5",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  }
+}

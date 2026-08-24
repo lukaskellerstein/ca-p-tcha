@@ -79,6 +79,11 @@ def model_provenance(model, temperature: float) -> dict:
     """
     return {
         "alias": getattr(model, "model_name", None) or os.environ.get("PIE_AGENT_MODEL"),
+        # The screenshot reader, which need not be the decision model. A run that
+        # perceived with a 4b and decided with a 31b is not the same measurement
+        # as one that did both with the 31b, and only this line says which it was.
+        "vision_alias": os.environ.get("PIE_VISION_MODEL")
+        or os.environ.get("PIE_AGENT_MODEL", "local-31b"),
         "base_url": os.environ.get("LITELLM_BASE_URL"),
         "temperature": temperature,
         "max_tokens": getattr(model, "max_tokens", None),

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { Telemetry } from '@pie/core';
 import { Rng } from '@pie/core';
 import {
   AgentPanel,
@@ -14,12 +14,14 @@ import {
   useTargetBridge,
   VerdictLine,
 } from '@pie/ui';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  CHALLENGE_VERSION,
   DETECTOR_VERSION,
   evaluate,
   extractFeatures,
   IDLE_STATE,
-  REJECT_AT,
+  type PuzzlePayload,
   type PuzzleState,
   type Sample,
 } from './detector.js';
@@ -70,6 +72,7 @@ export function App(): JSX.Element {
 
   const [handleX, setHandleX] = useState(0);
   const [state, setState] = useState<PuzzleState>(IDLE_STATE);
+  const [telemetry, setTelemetry] = useState<Telemetry | null>(null);
   const [lastGesture, setLastGesture] = useState<Sample[]>([]);
 
   // --- the image ----------------------------------------------------------
@@ -138,6 +141,7 @@ export function App(): JSX.Element {
     setHandleX(0);
     setState(IDLE_STATE);
     setLastGesture([]);
+    setTelemetry(null);
   }, []);
 
   const record = useCallback((ev: PointerEvent | React.PointerEvent) => {
@@ -197,9 +201,21 @@ export function App(): JSX.Element {
       // The gap between the last movement and the release: a hand pauses to
       // check, a driver releases in the same instant it stops.
       const releaseGap = ev.timeStamp - lastMoveAt;
-      const features = extractFeatures(dragRef.current, error, releaseGap);
-      setState(evaluate(features, Math.abs(error) <= rung.tolerance));
+      const payload: PuzzlePayload = {
+        drag: dragRef.current.slice(),
+        finalErrorPx: error,
+        releaseGapMs: releaseGap,
+        correct: Math.abs(error) <= rung.tolerance,
+      };
+      const features = extractFeatures(payload.drag, payload.finalErrorPx, payload.releaseGapMs);
+      setState(evaluate(features, payload.correct));
       setLastGesture(dragRef.current.slice());
+      setTelemetry({
+        family: instance.family,
+        instance,
+        challengeVersion: CHALLENGE_VERSION,
+        payload,
+      });
     };
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
@@ -209,7 +225,7 @@ export function App(): JSX.Element {
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
     };
-  }, [record, maxX, notchX, rung]);
+  }, [record, maxX, notchX, rung, instance]);
 
   useTargetBridge({
     state: {
@@ -223,6 +239,10 @@ export function App(): JSX.Element {
     reset,
     version: DETECTOR_VERSION,
     instance,
+    telemetry,
+    // The decision moves to the server, where the calibrated cut lives
+    // (spec 04 §4). This page no longer carries a threshold of its own.
+    verifyOnServer: true,
   });
 
   return (
@@ -230,9 +250,9 @@ export function App(): JSX.Element {
       title="Puzzle-piece challenge"
       blurb={
         <>
-          Slide the piece until it fills the gap, within{' '}
-          <strong>±{rung.tolerance}&nbsp;px</strong>. The shape GeeTest, AWS WAF and Alibaba
-          deploy — finding the gap is easy, landing in it is the test.
+          Slide the piece until it fills the gap, within <strong>±{rung.tolerance}&nbsp;px</strong>.
+          The shape GeeTest, AWS WAF and Alibaba deploy — finding the gap is easy, landing in it is
+          the test.
         </>
       }
       instance={instance}
@@ -280,11 +300,11 @@ export function App(): JSX.Element {
         empty="drag the piece into the gap"
         note={
           <>
-            This detector reads the <strong>endgame</strong>, not the journey — the slider
-            challenge already measures the path. The feature to watch is{' '}
-            <code>final_error_px</code>: a hand asked for ±{rung.tolerance}&nbsp;px scatters
-            inside that window, and landing on exactly zero is the tell. Rejected at{' '}
-            <code>{REJECT_AT}</code>.
+            This detector reads the <strong>endgame</strong>, not the journey — the slider challenge
+            already measures the path. The feature to watch is <code>final_error_px</code>: a hand
+            asked for ±{rung.tolerance}&nbsp;px scatters inside that window, and landing on exactly
+            zero is the tell. Rejected at Scored on the server at this family&rsquo;s{' '}
+            <em>calibrated</em> cut.
           </>
         }
       />
@@ -295,7 +315,13 @@ export function App(): JSX.Element {
   );
 }
 
-function roundRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number): void {
+function roundRect(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+): void {
   const r = 10;
   ctx.beginPath();
   ctx.moveTo(x + r, y);

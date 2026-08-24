@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { Telemetry } from '@pie/core';
 import { Rng } from '@pie/core';
 import {
   AgentPanel,
@@ -11,19 +11,21 @@ import {
   hashSeed,
   SCENE_KINDS,
   SCENE_LABEL,
+  type SceneKind,
   useChallengeInstance,
   useTargetBridge,
   VerdictLine,
-  type SceneKind,
 } from '@pie/ui';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  type CellVisit,
+  CHALLENGE_VERSION,
   DETECTOR_VERSION,
   evaluate,
   extractFeatures,
-  IDLE_STATE,
-  REJECT_AT,
-  type CellVisit,
+  type GridPayload,
   type GridState,
+  IDLE_STATE,
   type Selection,
 } from './detector.js';
 
@@ -32,7 +34,10 @@ const CELLS = SIZE * SIZE;
 const CELL_PX = 116;
 
 /** What each rung changes about the image — never about the task. */
-const RUNGS: Record<string, { clutter: number; occlusion: number; scale: number; decoys: boolean }> = {
+const RUNGS: Record<
+  string,
+  { clutter: number; occlusion: number; scale: number; decoys: boolean }
+> = {
   easy: { clutter: 0, occlusion: 0, scale: 0.82, decoys: false },
   standard: { clutter: 0.5, occlusion: 0.25, scale: 0.68, decoys: true },
   hard: { clutter: 1, occlusion: 0.5, scale: 0.55, decoys: true },
@@ -91,6 +96,7 @@ export function App(): JSX.Element {
 
   const [picked, setPicked] = useState<number[]>([]);
   const [state, setState] = useState<GridState>(IDLE_STATE);
+  const [telemetry, setTelemetry] = useState<Telemetry | null>(null);
   const [lastApproach, setLastApproach] = useState<{ x: number; y: number; t: number }[]>([]);
 
   // --- the image ----------------------------------------------------------
@@ -180,6 +186,7 @@ export function App(): JSX.Element {
     shownAtRef.current = performance.now();
     setPicked([]);
     setState(IDLE_STATE);
+    setTelemetry(null);
     setLastApproach([]);
   }, []);
 
@@ -203,19 +210,33 @@ export function App(): JSX.Element {
   const verify = useCallback(
     (ev: React.PointerEvent<HTMLButtonElement>) => {
       const answers = cells.map((c, i) => (c.answer ? i : -1)).filter((i) => i >= 0);
-      const correct =
-        picked.length === answers.length && answers.every((a) => picked.includes(a));
+      const correct = picked.length === answers.length && answers.every((a) => picked.includes(a));
+      const payload: GridPayload = {
+        selections: selectionsRef.current.slice(),
+        visits: visitsRef.current.slice(),
+        answerCount: answers.length,
+        cellCount: CELLS,
+        shownAt: shownAtRef.current,
+        verifiedAt: ev.timeStamp,
+        correct,
+      };
       const features = extractFeatures(
-        selectionsRef.current,
-        visitsRef.current,
-        answers.length,
-        CELLS,
-        shownAtRef.current,
-        ev.timeStamp,
+        payload.selections,
+        payload.visits,
+        payload.answerCount,
+        payload.cellCount,
+        payload.shownAt,
+        payload.verifiedAt,
       );
       setState(evaluate(features, correct));
+      setTelemetry({
+        family: instance.family,
+        instance,
+        challengeVersion: CHALLENGE_VERSION,
+        payload,
+      });
     },
-    [cells, picked],
+    [cells, picked, instance],
   );
 
   useTargetBridge({
@@ -230,6 +251,10 @@ export function App(): JSX.Element {
     reset,
     version: DETECTOR_VERSION,
     instance,
+    telemetry,
+    // The decision moves to the server, where the calibrated cut lives
+    // (spec 04 §4). This page no longer carries a threshold of its own.
+    verifyOnServer: true,
   });
 
   return (
@@ -237,9 +262,9 @@ export function App(): JSX.Element {
       title="Image grid challenge"
       blurb={
         <>
-          Select every tile containing a <strong>{SCENE_LABEL[target]}</strong>, then press
-          verify. The reCAPTCHA v2 shape — trivial to click, hard to classify. Every tile is
-          drawn here from the seed below; no third-party imagery is involved.
+          Select every tile containing a <strong>{SCENE_LABEL[target]}</strong>, then press verify.
+          The reCAPTCHA v2 shape — trivial to click, hard to classify. Every tile is drawn here from
+          the seed below; no third-party imagery is involved.
         </>
       }
       instance={instance}
@@ -287,11 +312,11 @@ export function App(): JSX.Element {
         empty="pick the tiles, then press verify"
         note={
           <>
-            This detector reads <strong>deliberation, not motion</strong> — what the pointer
-            looked at, in what order, and for how long. That is the claim the family exists to
-            test: a motor model can make the pointer travel like a hand, but it cannot make a
-            solver <em>consider</em> a tile it has already classified. Rejected at{' '}
-            <code>{REJECT_AT}</code>.
+            This detector reads <strong>deliberation, not motion</strong> — what the pointer looked
+            at, in what order, and for how long. That is the claim the family exists to test: a
+            motor model can make the pointer travel like a hand, but it cannot make a solver{' '}
+            <em>consider</em> a tile it has already classified. Rejected at Scored on the server at
+            this family&rsquo;s <em>calibrated</em> cut.
           </>
         }
       />

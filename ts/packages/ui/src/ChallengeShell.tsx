@@ -12,8 +12,36 @@
  * because two targets behind one detector is one target measured twice.
  */
 
+import { CHALLENGE_SIGNALS } from '@pie/core';
 import type { ReactNode } from 'react';
 import type { ChallengeInstance } from './instance.js';
+
+/**
+ * What this challenge's verdict actually judges, stated on the page.
+ *
+ * Two challenges can look identical and be measuring completely different
+ * things — `/puzzle` scores how the pointer moved, `/gc-slide` scores only
+ * where the piece was dropped. Someone comparing the two flag rates without
+ * knowing that would be comparing numbers that are not comparable, so the
+ * distinction goes on the page rather than into a footnote.
+ */
+function SignalBanner({ family }: { family: string }): JSX.Element | null {
+  const info = CHALLENGE_SIGNALS[family];
+  if (!info) return null;
+  const behavioural = info.signals.includes('behaviour');
+  return (
+    <p className={`signal-banner ${behavioural ? 'is-behavioural' : 'is-technical'}`}>
+      <strong>{behavioural ? 'Behavioural' : 'Not behavioural'}</strong>
+      <span className="signal-tags">
+        {info.signals.map((s) => (
+          <code key={s}>{s}</code>
+        ))}
+        {info.origin === 'third-party' ? <em>third party</em> : null}
+      </span>
+      <span className="signal-note">{info.note}</span>
+    </p>
+  );
+}
 
 export type DetectorRule = {
   name: string;
@@ -40,15 +68,17 @@ export function ChallengeShell({
     <main>
       <h1>{title}</h1>
       <p className="sub">{blurb}</p>
+      <SignalBanner family={instance.family} />
       {children}
       <p className="note" style={{ marginTop: 18 }}>
-        instance <code>{instance.family}</code> &middot; seed{' '}
-        <code>{instance.seed}</code> &middot; difficulty <code>{instance.difficulty}</code>{' '}
-        &middot; detector <code>{version}</code>
+        instance <code>{instance.family}</code> &middot; seed <code>{instance.seed}</code> &middot;
+        difficulty <code>{instance.difficulty}</code> &middot; detector <code>{version}</code>
         <br />
         Every instance is drawn from that seed, so this exact challenge replays with{' '}
-        <code>?seed={instance.seed}&amp;difficulty={instance.difficulty}</code> — which is what
-        makes a flagged trial reproducible rather than an anecdote.
+        <code>
+          ?seed={instance.seed}&amp;difficulty={instance.difficulty}
+        </code>{' '}
+        — which is what makes a flagged trial reproducible rather than an anecdote.
       </p>
     </main>
   );

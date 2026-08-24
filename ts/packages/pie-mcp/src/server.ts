@@ -18,7 +18,15 @@
  * PIE_PROFILE (default the committed reference profile), PIE_SEED, PIE_CDP=0.
  */
 
-import { existsSync, readFileSync } from 'node:fs';
+import {
+  closeSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  statSync,
+  unlinkSync,
+} from 'node:fs';
 import { resolve } from 'node:path';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
@@ -46,6 +54,31 @@ const TYPING_PROFILE_PATH =
   process.env.PIE_TYPING_PROFILE ??
   resolve(REPO_ROOT, 'data/profiles/ref-synthetic-typing-0001.json');
 const USE_CDP = process.env.PIE_CDP !== '0';
+/**
+ * The viewport every agent trial runs at (`PIE_VIEWPORT=1280x1000`).
+ *
+ * Pinned, and pinned to the SAME size `npm run coverage` uses, for two reasons
+ * that both bite hard:
+ *
+ * - **Layout is what the agent perceives**, so a run at another size is not the
+ *   same challenge — `CellKey` already carries the viewport for exactly this
+ *   reason, and agent numbers taken at one size cannot be compared with
+ *   model-free numbers taken at another.
+ * - **Whatever is not on screen does not exist to the agent.** At the default
+ *   window (756x413 inner) `/honeypot`'s message box and Send button sit below
+ *   the fold: OmniParser reported one field of four, and the agent spent 20
+ *   minutes re-parsing the screen hunting for an email field it could never
+ *   see, three trials in a row. That reads as a model looping; it was a window
+ *   too small for the form.
+ */
+const VIEWPORT = (() => {
+  const raw = process.env.PIE_VIEWPORT ?? '1280x1000';
+  const [w, h] = raw.split(/[x,]/).map((n) => Number.parseInt(n, 10));
+  if (!Number.isFinite(w) || !Number.isFinite(h) || w < 320 || h < 320) {
+    throw new Error(`PIE_VIEWPORT must look like 1280x1000, got "${raw}"`);
+  }
+  return { width: w, height: h };
+})();
 const TARGET = process.env.PIE_TARGET ?? 'slider';
 const TARGET_URL = process.env.PIE_TARGET_URL ?? DEFAULT_TARGET_URL;
 // One seed for the whole RUN, which spans many server processes: the MCP client
@@ -92,13 +125,98 @@ let cachedPage: Page | null = null;
  * Playwright MCP drives (over CDP on :4709) and takes the frontmost page of the
  * default context. Cached, and re-resolved if the tab was closed.
  */
+/**
+ * The tab the challenge is mounted in — not merely the newest one.
+ *
+ * "Last page wins" is only correct while the browser holds exactly one tab, and
+ * this server re-resolves it in a **fresh process on every tool call**, so a tab
+ * appearing mid-trial silently moves the target from under the run: `pie_type`
+ * lands in one tab and `read_verdict` reads another, which answers
+ * `undetermined / answered:false` because that tab never had a challenge on it.
+ * That reads as "the agent failed", and it is the instrument losing the page.
+ *
+ * `window.__pie_target` is the bridge every challenge publishes, so it is the
+ * one honest test of "is the challenge here". Searching newest-first keeps the
+ * old behaviour whenever the newest tab is in fact the mounted one.
+ */
 async function activePage(): Promise<Page> {
   if (cachedPage && !cachedPage.isClosed()) return cachedPage;
   if (!browser?.isConnected()) browser = await chromium.connectOverCDP(CDP_ENDPOINT);
   const context = browser.contexts()[0] ?? (await browser.newContext());
   const pages = context.pages();
+  for (let i = pages.length - 1; i >= 0; i--) {
+    const page = pages[i];
+    // Bounded: a tab mid-navigation can leave `evaluate` pending indefinitely,
+    // and probing for the challenge must never be able to wedge a run.
+    const mounted = await Promise.race([
+      page
+        .evaluate(() => Boolean((window as { __pie_target?: unknown }).__pie_target))
+        .catch(() => false),
+      new Promise<boolean>((r) => setTimeout(() => r(false), 2000)),
+    ]);
+    if (mounted) {
+      cachedPage = page;
+      return cachedPage;
+    }
+  }
+  // Nothing mounted yet — the first `reset_target` of a run is exactly this
+  // case, and it is what puts the challenge on the page.
   cachedPage = pages[pages.length - 1] ?? (await context.newPage());
   return cachedPage;
+}
+
+/**
+ * Serialise gesture delivery across server PROCESSES.
+ *
+ * A model is free to emit `pie_type` and `pie_click` in the same turn, and the
+ * MCP client answers by starting a **fresh server process per tool call**. Both
+ * then dispatch CDP input into the same tab at once and the gestures interleave:
+ * measured on `/quiz`, the submit click stole focus from the field mid-word, so
+ * the keystrokes landed on the button, the field stayed empty, and the challenge
+ * reported `undetermined`. It looks exactly like a model that cannot type.
+ *
+ * It corrupts the receipts too. The page recorder is global, so each gesture
+ * also records the other's samples: the click came back with 1.99x its sample
+ * count and a path efficiency of 0.46 against an intended 0.999 — a fidelity
+ * failure invented entirely by the overlap.
+ *
+ * An in-process mutex cannot fix this, because the contending gestures are in
+ * different processes. Stale locks are stolen rather than waited on forever: a
+ * crashed delivery must not wedge the rest of the run.
+ */
+const LOCK_PATH = resolve(REPO_ROOT, 'reports/exp02/.delivery.lock');
+const LOCK_STALE_MS = 60_000;
+const LOCK_WAIT_MS = 120_000;
+
+async function withDeliveryLock<T>(fn: () => Promise<T>): Promise<T> {
+  mkdirSync(resolve(REPO_ROOT, 'reports/exp02'), { recursive: true });
+  const deadline = Date.now() + LOCK_WAIT_MS;
+  let fd: number | null = null;
+  while (fd === null) {
+    try {
+      fd = openSync(LOCK_PATH, 'wx');
+    } catch {
+      try {
+        if (Date.now() - statSync(LOCK_PATH).mtimeMs > LOCK_STALE_MS) unlinkSync(LOCK_PATH);
+      } catch {
+        // Released between our stat and our unlink; just retry.
+      }
+      if (Date.now() > deadline) {
+        throw new Error(`PIE MCP: delivery lock held for over ${LOCK_WAIT_MS} ms (${LOCK_PATH})`);
+      }
+      await new Promise((r) => setTimeout(r, 30));
+    }
+  }
+  try {
+    return await fn();
+  } finally {
+    closeSync(fd);
+    try {
+      unlinkSync(LOCK_PATH);
+    } catch {
+      // Already stolen as stale; the next caller owns it.
+    }
+  }
 }
 
 const asJson = (value: unknown): CallToolResult => ({
@@ -134,7 +252,8 @@ async function delivered(
   spec: Parameters<typeof deliver>[2],
 ): Promise<CallToolResult> {
   const drv = arm === 'pie' ? driver : roboticDriver;
-  const result = await deliver(await activePage(), drv, spec);
+  // One gesture at a time, across PROCESSES (see withDeliveryLock).
+  const result = await withDeliveryLock(async () => deliver(await activePage(), drv, spec));
   appendTrace(TRACE_FILE, {
     run_id: process.env.PIE_RUN_ID ?? '',
     arm,
@@ -201,11 +320,28 @@ const server = new McpServer({ name: 'pie-mcp', version: '0.1.0' });
  * the negative control. Same coordinate interface either way, so an arm is
  * chosen by which tools the agent is handed (spec 02 §5.3), not by a flag.
  */
+/**
+ * Appended to every action tool's description.
+ *
+ * The delivery lock stops two gestures from interleaving, but it cannot fix
+ * their ORDER: tool calls issued in one turn are dispatched concurrently, so a
+ * serialised pair can still run submit-then-type. On `/quiz` that submits an
+ * empty field and the challenge answers `undetermined`, which is indistinguishable
+ * from the model getting the question wrong. Sequencing is the caller's, so it
+ * has to be said where the caller reads.
+ */
+const ONE_AT_A_TIME =
+  ' IMPORTANT: call this tool ALONE, never alongside another action tool in the same turn. ' +
+  'Wait for its result before the next action. Gestures issued together are delivered in an ' +
+  'unpredictable order — typing then submitting must be two separate turns, in that order.';
+
 function registerActions(prefix: string, motion: string): void {
   server.registerTool(
     `${prefix}_click`,
     {
-      description: `Click at viewport coordinate (x, y) with ${motion}. Returns delivery fidelity.`,
+      description:
+        `Click at viewport coordinate (x, y) with ${motion}. Returns delivery fidelity.` +
+        ONE_AT_A_TIME,
       inputSchema: {
         x: z.number().describe('viewport x, CSS pixels'),
         y: z.number().describe('viewport y, CSS pixels'),
@@ -218,7 +354,9 @@ function registerActions(prefix: string, motion: string): void {
   server.registerTool(
     `${prefix}_drag`,
     {
-      description: `Drag from (fromX, fromY) to (toX, toY) with ${motion}. Returns delivery fidelity.`,
+      description:
+        `Drag from (fromX, fromY) to (toX, toY) with ${motion}. Returns delivery fidelity.` +
+        ONE_AT_A_TIME,
       inputSchema: {
         fromX: z.number(),
         fromY: z.number(),
@@ -259,7 +397,8 @@ function registerActions(prefix: string, motion: string): void {
       description:
         `Click the field at (x, y) and type TEXT with ${motion === 'a straight, constant-velocity path (the negative control)' ? 'a fixed interval and no corrections (the negative control)' : 'human keystroke timing drawn from the fitted typing profile'}. ` +
         'Pass the text you want in the field; per-key timing is not yours to set. ' +
-        'Returns delivery fidelity for the keystrokes.',
+        'Returns delivery fidelity for the keystrokes.' +
+        ONE_AT_A_TIME,
       inputSchema: {
         x: z.number().describe('viewport x of the field, CSS pixels'),
         y: z.number().describe('viewport y of the field, CSS pixels'),
@@ -344,8 +483,23 @@ server.registerTool(
   },
   async () => {
     const page = await activePage();
+    // Before mounting, never after: resizing a mounted challenge would relayout
+    // it under the agent mid-trial.
+    //
+    // Applied then VERIFIED, because a page that is still navigating accepts the
+    // call and keeps its old metrics — which is how the first trial of a run came
+    // to be recorded at 1280x957 while every later one ran at 1280x1000. Two
+    // sizes in one run is two challenges, so it is worth a retry.
+    for (let attempt = 0; attempt < 3; attempt++) {
+      await page.setViewportSize(VIEWPORT).catch(() => {});
+      const got = await page
+        .evaluate(() => ({ width: window.innerWidth, height: window.innerHeight }))
+        .catch(() => null);
+      if (got && got.width === VIEWPORT.width && got.height === VIEWPORT.height) break;
+      await page.waitForTimeout(150);
+    }
     await adapter.mount(page);
-    return asJson({ ok: true, target: TARGET, url: TARGET_URL });
+    return asJson({ ok: true, target: TARGET, url: TARGET_URL, viewport: VIEWPORT });
   },
 );
 

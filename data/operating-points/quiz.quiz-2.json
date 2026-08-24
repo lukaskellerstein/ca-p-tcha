@@ -1,0 +1,33 @@
+{
+  "family": "quiz",
+  "detector_version": "quiz-2",
+  "challenge_version": "quiz-1",
+  "reference": {
+    "arm": "stand-in",
+    "profile_id": "ref-synthetic-0001",
+    "typing_profile_id": "ref-synthetic-typing-0001",
+    "source": "synthetic-fixture",
+    "generator": "core/capture/synthetic-human.ts + core/typing/synthetic.ts"
+  },
+  "primary_fpr": 0.05,
+  "rungs": {
+    "standard": {
+      "n": 200,
+      "n_requested": 200,
+      "lost": {
+        "errors": 0,
+        "no_telemetry": 0,
+        "null_score": 0
+      },
+      "fpr_floor": 0,
+      "cut_at_fpr": {
+        "0.01": 0.183886390312267,
+        "0.05": 0.12049076868160483,
+        "0.10": 0.11438332659477843
+      },
+      "reference_score_p50": 0,
+      "reference_score_max": 0.20170029116678226
+    }
+  },
+  "generated_by": "scripts/calibrate-detectors.ts"
+}

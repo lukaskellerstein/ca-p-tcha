@@ -16,6 +16,7 @@ FastAPI service around Microsoft OmniParser v2). Start it with
 `PIE_OMNIPARSER_URL`.
 """
 
+import asyncio
 import base64
 import os
 
@@ -27,7 +28,44 @@ OMNI_URL = os.environ.get("PIE_OMNIPARSER_URL", "http://localhost:8500")
 CDP = os.environ.get("PIE_CDP_ENDPOINT", "http://localhost:4709")
 LLM_URL = os.environ.get("LITELLM_BASE_URL", "http://localhost:24000/v1")
 LLM_KEY = os.environ.get("LITELLM_MASTER_KEY", "sk-litellm-master")
-VLM_MODEL = os.environ.get("PIE_AGENT_MODEL", "local-31b")
+# The model that LOOKS at screenshots, separate from the one that decides.
+#
+# Perception is where the wall clock goes. Measured on one image question:
+# local-31b took 87.6 s, local-4b took 27.2 s for an answer that was no worse
+# ("near the top edge of the circle" against "near the top"), and local-2b took
+# 18.5 s for a vaguer one. A `/rotate` trial asks three such questions, so this
+# choice is worth minutes per trial.
+#
+# It defaults to the DECISION model, so nothing changes unless somebody sets it
+# on purpose: a perception model swapped in quietly would move every rate in the
+# survey without appearing in any run record. `provenance.py` records it.
+VLM_MODEL = os.environ.get("PIE_VISION_MODEL") or os.environ.get("PIE_AGENT_MODEL", "local-31b")
+
+
+async def _mounted_page(ctx):
+    """The tab the challenge is mounted in, newest first.
+
+    Perception and delivery must agree on ONE tab: the PIE MCP has to move the
+    pointer in the very tab this screenshot came from, or the agent reasons
+    about one page and acts on another. Both sides used to take "the last tab",
+    which is the same answer only while the browser holds exactly one — and a
+    tab appearing mid-run silently splits them.
+
+    `window.__pie_target` is the bridge every challenge publishes, so it is the
+    honest test of "the challenge is here". The MCP's `activePage()` uses the
+    same rule; if you change one, change the other.
+    """
+    for page in reversed(ctx.pages):
+        try:
+            # Bounded: a tab mid-navigation can leave `evaluate` pending forever,
+            # and probing for the challenge must never wedge a run.
+            if await asyncio.wait_for(
+                page.evaluate("() => Boolean(window.__pie_target)"), timeout=2.0
+            ):
+                return page
+        except Exception:  # unreachable or too slow: it is not the one
+            continue
+    return ctx.pages[-1]
 
 
 async def screenshot_and_viewport() -> tuple[str, int, int]:
@@ -38,7 +76,7 @@ async def screenshot_and_viewport() -> tuple[str, int, int]:
         browser = await p.chromium.connect_over_cdp(CDP)
         try:
             ctx = browser.contexts[0]
-            page = ctx.pages[-1]
+            page = await _mounted_page(ctx)
             png = await page.screenshot()
             size = await page.evaluate("() => ({ w: window.innerWidth, h: window.innerHeight })")
         finally:

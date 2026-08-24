@@ -1,0 +1,81 @@
+.question {
+  font-size: 18px;
+  margin: 0 0 16px;
+}
+/*
+  Fixed width, not min-width.
+
+  With `min-width` the field grows as it is typed into, and everything to its
+  right moves — including the submit button, whose coordinates the plan resolved
+  BEFORE the typing began. The click then lands next to the button and the trial
+  comes back "undetermined" with nothing to point at. Measured: 1 audio trial in
+  3 lost this way. A challenge whose controls move while you answer it is a bad
+  challenge quite apart from the harness.
+*/
+input {
+  font: inherit;
+  padding: 9px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  color: inherit;
+  width: 18ch;
+}
+input:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.mono {
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+.pass {
+  color: var(--ok);
+}
+.fail {
+  color: var(--bad);
+}
+.undetermined {
+  color: var(--muted);
+}
+
+/* The GoCaptcha stage: their master image with our draggable thumb on top. */
+.gc-stage {
+  position: relative;
+  margin: 1rem auto;
+  line-height: 0;
+  touch-action: none;
+  user-select: none;
+}
+.gc-stage img {
+  display: block;
+  -webkit-user-drag: none;
+  max-width: 100%;
+  border-radius: 6px;
+}
+.gc-thumb {
+  position: absolute;
+  top: 0;
+  cursor: grab;
+}
+.gc-thumb:active {
+  cursor: grabbing;
+}
+
+.gc-prompt {
+  display: block;
+  margin: 0 auto 0.5rem;
+  border-radius: 4px;
+}
+.gc-dot {
+  position: absolute;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: #d33;
+  color: #fff;
+  font-size: 12px;
+  line-height: 22px;
+  text-align: center;
+  pointer-events: none;
+}

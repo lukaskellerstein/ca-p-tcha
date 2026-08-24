@@ -1,0 +1,33 @@
+{
+  "family": "text",
+  "detector_version": "text-2",
+  "challenge_version": "text-1",
+  "reference": {
+    "arm": "stand-in",
+    "profile_id": "ref-synthetic-0001",
+    "typing_profile_id": "ref-synthetic-typing-0001",
+    "source": "synthetic-fixture",
+    "generator": "core/capture/synthetic-human.ts + core/typing/synthetic.ts"
+  },
+  "primary_fpr": 0.05,
+  "rungs": {
+    "standard": {
+      "n": 200,
+      "n_requested": 200,
+      "lost": {
+        "errors": 0,
+        "no_telemetry": 0,
+        "null_score": 0
+      },
+      "fpr_floor": 0,
+      "cut_at_fpr": {
+        "0.01": 0.4150406156918011,
+        "0.05": 0.3325089605905676,
+        "0.10": 0.2931160091826677
+      },
+      "reference_score_p50": 0.22222222222222224,
+      "reference_score_max": 0.4341098614209199
+    }
+  },
+  "generated_by": "scripts/calibrate-detectors.ts"
+}

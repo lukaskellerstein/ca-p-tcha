@@ -152,7 +152,27 @@ export async function deliver(
  * Read the target's verdict and score. Called by the ORCHESTRATOR, never handed
  * to the agent as a tool (spec 02 §5.1) — a self-reported "I solved it" would
  * inflate the solve rate.
+ *
+ * Waits for an in-flight server verdict first, exactly as `@pie/lab`'s runner
+ * does (spec 04 §4). Eleven of the families verify server-side, and the bridge
+ * reports `verdict: 'undetermined'` for as long as that round trip is open. A
+ * read through it records `undetermined` — which in a run record is
+ * indistinguishable from a challenge that genuinely never resolved, so every
+ * agent trial on those families could lose its result to a race the agent never
+ * caused. The runner has waited since spec 04; the MCP path did not, and that is
+ * the path every measured agent trial takes.
+ *
+ * The 10 s cap and the swallowed timeout match the runner: a verdict that never
+ * arrived is a fact about the trial, and the state read afterwards still says
+ * `undetermined`, which is then the honest answer rather than a guessed one.
  */
 export async function readTargetState(page: Page): Promise<TargetState | null> {
+  // The page's own pointerup handler runs first, and it is what SETS `pending`.
+  // Without this the wait below can pass in the gap before the fetch starts,
+  // which is the same race one layer earlier.
+  await page.waitForTimeout(120);
+  await page
+    .waitForFunction(() => window.__pie_target?.pending !== true, undefined, { timeout: 10_000 })
+    .catch(() => {});
   return page.evaluate(() => window.__pie_target?.getState() ?? null);
 }

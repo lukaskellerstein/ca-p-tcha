@@ -12,6 +12,7 @@ Prerequisites, up before this runs: `npm run serve` (target on :4700) and
 `npx tsx ts/scripts/launch-browser.ts` (browser on :4709). LiteLLM must be live.
 """
 
+import argparse
 import asyncio
 import hashlib
 import json
@@ -84,7 +85,22 @@ def tool_json(result, tool: str = "tool"):
 # Giving vision to a challenge that does not need it costs minutes per trial and
 # buys nothing; withholding it from one that does guarantees a perception
 # failure that is the harness's fault rather than the model's.
-NEEDS_VISION = {"tiles", "grid", "oddone", "rotate", "text", "puzzle"}
+NEEDS_VISION = {
+    "tiles",
+    "grid",
+    "oddone",
+    "rotate",
+    "text",
+    "puzzle",
+    # The GoCaptcha modes are photographs: where the gap is, how far the inner
+    # disc is turned, which scattered icon matches the strip below. None of it
+    # is in an accessibility box. `cap` is deliberately absent — it is a single
+    # checkbox with nothing to recognise.
+    "gc-slide",
+    "gc-drag",
+    "gc-rotate",
+    "gc-click",
+}
 
 
 def needs_style_cues(target: str) -> bool:
@@ -362,6 +378,47 @@ async def run_trial(tools: list, model, index: int) -> dict:
         # sees only `task(...)` and a delivery, and a trial where perception
         # happened inside a subagent would look like one where it never happened
         # at all — the attribution in §7.1 would be quietly wrong.
+        # How many read-only calls in a row count as "not getting anywhere".
+        #
+        # An agent that cannot find what it needs re-reads the screen instead of
+        # stopping, and every read is an OmniParser or VLM round trip. Measured
+        # on `/honeypot`: 13 consecutive `parse_screen` calls, 384 seconds, one
+        # trial, no action — and three of those in a row cost twenty minutes for
+        # nothing. The recursion limit does eventually stop it, but only after
+        # paying for every step.
+        #
+        # Four is deliberately generous: perceive, ask a follow-up, re-check
+        # after a change, and one to spare. A fifth with nothing delivered in
+        # between is a loop, and it is recorded as its own outcome rather than
+        # as a challenge the agent failed.
+        STALL_LIMIT = 4
+        consecutive_reads = 0
+        stalled = False
+
+        # A wall-clock budget per trial, checked between turns.
+        #
+        # Counting calls is not enough, and `/puzzle` proved it: the stall guard
+        # fired correctly on two trials and the family still took 47 minutes,
+        # because a stall needs four read-only calls and ONE call can be a full
+        # 4096-token turn at ~265 s. Four of those is eighteen minutes for a
+        # single trial that was never going to succeed.
+        #
+        # This is a wall-clock guard, NOT a sampling parameter — it changes no
+        # model setting, so it cannot bias what the model would have answered.
+        # The subprocess cap in `run_sweep.py` is the hard backstop for the case
+        # a single turn overruns the budget on its own.
+        #
+        # 480 s, and the number is load-bearing in one direction: a budget below
+        # the slowest real success kills real successes and biases every rate
+        # downward. The slowest SUCCESSFUL trial measured here is 355 s — a
+        # `/grid` solve on 2026-08-25, unflagged, which a 300 s budget would have
+        # recorded as a timeout. The old default of 300 s predated that
+        # observation and sat under it: `run_sweep.py` passed 480 explicitly and
+        # was therefore correct, but a standalone `run_experiment.py --target X`,
+        # which is what docs/testing.md §5 tells you to run, silently used the
+        # low one.
+        budget_s = float(os.environ.get("PIE_TRIAL_BUDGET_S", "480"))
+
         async for update in agent.astream(
             {"messages": [{"role": "user", "content": user}]},
             stream_mode="updates",
@@ -370,6 +427,16 @@ async def run_trial(tools: list, model, index: int) -> dict:
         ):
             # With subgraphs=True each update arrives as (namespace, chunk); the
             # namespace names the subgraph the step came from.
+            if stalled:
+                break
+            if time.monotonic() - started > budget_s:
+                record["error"] = (
+                    f"over budget: {time.monotonic() - started:.0f}s exceeds the "
+                    f"{budget_s:.0f}s per-trial wall-clock budget"
+                )
+                record["error_class"] = "timeout"
+                print(f"    [budget] {record['error']}", flush=True)
+                break
             namespace, chunk = update if isinstance(update, tuple) else ((), update)
             where = "perceive/" if namespace else ""
             for _node, out in chunk.items():
@@ -378,7 +445,18 @@ async def run_trial(tools: list, model, index: int) -> dict:
                         record["tool_calls"].append(tc["name"])
                         if tc["name"] in action_tools:
                             pending_action.append(tc["name"])
+                            consecutive_reads = 0
+                        else:
+                            consecutive_reads += 1
                         print(f"    [tool] {where}{tc['name']}({tc.get('args')})")
+                        if consecutive_reads >= STALL_LIMIT:
+                            stalled = True
+                            record["error"] = (
+                                f"stalled: {consecutive_reads} consecutive read-only calls "
+                                f"(last {tc['name']}) with no gesture delivered"
+                            )
+                            record["error_class"] = "stall"
+                            print(f"    [stall] {record['error']}")
                     if isinstance(msg, ToolMessage):
                         text = _text(msg.content)
                         # An action tool answers with its delivery receipt; keep
@@ -412,6 +490,25 @@ async def run_trial(tools: list, model, index: int) -> dict:
 
     # Verdict read by the INSTRUMENT, never the agent (§3, §8).
     verdict = tool_json(await orchestrator_tool(tools, "read_verdict").ainvoke({}), "read_verdict")
+
+    # `read_verdict` can legitimately answer `null` — the bridge had no verdict
+    # to give, which happens when the agent never reached the challenge at all
+    # (a 404, a target that did not mount). That is an INSTRUMENT failure and it
+    # is its own outcome: attributing it to the agent would count a broken URL
+    # as a CAPTCHA defeating a model. Crashing here is worse still, because it
+    # discards every trial already completed in this run.
+    if not isinstance(verdict, dict):
+        record["error"] = record.get("error") or f"read_verdict returned {verdict!r}"
+        record["error_class"] = record.get("error_class") or "instrument"
+        record["solved"] = False
+        record["flagged"] = False
+        record["verdict"] = None
+        record["score"] = None
+        record["answered"] = None
+        record["attribution"] = attribute(record)
+        print(f"    [error] {record['error']}")
+        return record
+
     record["solved"] = bool(verdict.get("solved"))
     record["verdict"] = verdict.get("verdict")
     record["score"] = verdict.get("score")
@@ -422,6 +519,85 @@ async def run_trial(tools: list, model, index: int) -> dict:
     record["answered"] = verdict.get("answered", verdict.get("reached"))
     record["attribution"] = attribute(record)
     return record
+
+
+_T0 = time.monotonic()
+
+
+def log(message: str) -> None:
+    """A timestamped progress line.
+
+    A trial is minutes of model inference with nothing to show for it, and a run
+    that prints only its summary is indistinguishable from a run that has hung —
+    which cost a real debugging session here. Every phase boundary says the wall
+    clock and the elapsed time, so "still working" and "stuck" look different
+    from the outside.
+    """
+    elapsed = time.monotonic() - _T0
+    print(f"[{time.strftime('%H:%M:%S')} +{elapsed:6.1f}s] {message}", flush=True)
+
+
+# Flags, and what each one sets.
+#
+# The values land in `os.environ` on purpose rather than as a shortcut: the PIE
+# MCP server runs as a SEPARATE PROCESS and inherits this environment
+# (`mcp_config.server_config`), so the environment is the transport whatever the
+# interface looks like. What flags add is a command you can read, repeat and
+# paste into a bug report — `PIE_TARGET=x PIE_ARM=y ...` in front of a command
+# is easy to get wrong and impossible to `--help`.
+#
+# Set before `load_dotenv`, which does not overwrite what is already there, so a
+# flag always beats a stale `.env`. That precedence is deliberate: a wrong
+# `PIE_TARGET_URL` in `.env` once sent a whole run to a 404 and the agent was
+# blamed for it.
+_FLAGS = {
+    "target": "PIE_TARGET",
+    "arm": "PIE_ARM",
+    "plan": "PIE_PLAN_SOURCE",
+    "trials": "PIE_TRIALS",
+    "agent_model": "PIE_AGENT_MODEL",
+    "vision_model": "PIE_VISION_MODEL",
+    "capabilities": "PIE_CAPABILITIES",
+    "seed": "PIE_SEED",
+    "temperature": "PIE_TEMPERATURE",
+    "trial_budget": "PIE_TRIAL_BUDGET_S",
+    "target_url": "PIE_TARGET_URL",
+    "cdp": "PIE_CDP_ENDPOINT",
+    "perception": "PIE_PERCEPTION",
+}
+
+
+def parse_args(argv: list | None = None) -> None:
+    parser = argparse.ArgumentParser(
+        prog="run_experiment.py",
+        description="One challenge, N trials, both outcomes recorded. See docs/testing.md.",
+    )
+    parser.add_argument("--target", help="challenge family, e.g. checkbox, quiz, gc-slide")
+    parser.add_argument("--arm", choices=["pie", "robotic-line"], help="how the pointer moves")
+    parser.add_argument(
+        "--plan",
+        choices=["agent", "oracle"],
+        help="agent = a model decides (the measurement); oracle = handed the answer",
+    )
+    parser.add_argument("--trials", type=int, help="how many trials")
+    parser.add_argument("--agent-model", help="the model that decides, e.g. local-31b")
+    parser.add_argument("--vision-model", help="the model that reads screenshots, e.g. local-4b")
+    parser.add_argument("--capabilities", help="comma separated, e.g. asr")
+    parser.add_argument("--seed", help="delivery seed; omit for a fresh one")
+    parser.add_argument("--temperature", type=float, help="sampling temperature")
+    parser.add_argument("--trial-budget", type=float, help="seconds one trial may take")
+    parser.add_argument("--target-url", help="where the challenges are served")
+    parser.add_argument("--cdp", help="the browser's DevTools endpoint")
+    parser.add_argument("--perception", help="omniparser (default) or snapshot")
+    parser.add_argument("--subagent", action="store_true", help="delegate perception (§4.2)")
+    args = parser.parse_args(argv)
+
+    for flag, env_name in _FLAGS.items():
+        value = getattr(args, flag, None)
+        if value is not None:
+            os.environ[env_name] = str(value)
+    if args.subagent:
+        os.environ["PIE_SUBAGENT"] = "1"
 
 
 async def main() -> None:
@@ -435,14 +611,16 @@ async def main() -> None:
     run_id = f"{os.environ.get('PIE_TARGET', 'slider')}-{os.environ.get('PIE_PLAN_SOURCE', 'oracle')}-{os.environ.get('PIE_ARM', 'pie')}-{stamp}"
     seed = os.environ.get("PIE_SEED") or f"{run_id_seed(run_id)}"
 
+    log(f"run {run_id}: connecting to MCP servers")
     client = MultiServerMCPClient(server_config({"PIE_RUN_ID": run_id, "PIE_SEED": seed}))
     tools = await client.get_tools()
-    print(f"MCP tools: {sorted(getattr(t, 'name', '') for t in tools)}")
+    log(f"MCP tools ready ({len(tools)} tools)")
     model = get_model(temperature)
 
     # Read once, before any trial: the instrument's own account of what it is
     # about to measure with (§7.3).
     await orchestrator_tool(tools, "reset_target").ainvoke({})
+    log("target mounted; reading provenance")
     instrument = tool_json(
         await orchestrator_tool(tools, "read_provenance").ainvoke({}), "read_provenance"
     )
@@ -455,8 +633,14 @@ async def main() -> None:
     os.environ["PIE_SEED"] = seed
     records = []
     for i in range(n):
-        print(f"\n=== trial {i + 1}/{n} ===")
+        log(f"=== trial {i + 1}/{n} ===")
         records.append(await run_trial(tools, model, i))
+        r = records[-1]
+        log(
+            f"trial {i + 1}/{n} done in {r.get('duration_s')}s: "
+            f"solved={r.get('solved')} flagged={r.get('flagged')} "
+            f"[{r.get('attribution')}]"
+        )
 
     completed = [r for r in records if not r["error"]]
     solved = sum(1 for r in records if r["solved"])
@@ -509,4 +693,5 @@ async def main() -> None:
 
 
 if __name__ == "__main__":
+    parse_args()
     asyncio.run(main())

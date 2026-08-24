@@ -18,13 +18,15 @@
  * Localhost only, and it serves nothing outside the apps' dist directories.
  */
 
-import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { randomUUID } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { extname, join, normalize, resolve } from 'node:path';
-import { DEFAULT_CDP_PORT, DEFAULT_PORT } from '@pie/lab/ports';
+import { CHALLENGE_SIGNALS } from '@pie/core/signals';
 // Type-only, so it is erased: this file still starts without loading Playwright.
 import type { CdpBrowserStatus } from '@pie/lab/browser';
+import { DEFAULT_CDP_PORT, DEFAULT_PORT } from '@pie/lab/ports';
 
 /**
  * The delivery arms offered to a challenge page, and what to call them on a
@@ -63,7 +65,14 @@ const HOST = '127.0.0.1';
  * and the grouping is the argument the survey makes: a family is chosen by what
  * it measures, not by what it looks like.
  */
-type AppGroup = 'perception' | 'motor' | 'telemetry' | 'reasoning' | 'instrument';
+type AppGroup =
+  | 'perception'
+  | 'motor'
+  | 'telemetry'
+  | 'reasoning'
+  | 'thirdparty'
+  | 'vendor'
+  | 'instrument';
 
 /** URL prefix -> built app directory. */
 const APPS: {
@@ -72,10 +81,18 @@ const APPS: {
   name: string;
   blurb: string;
   group: AppGroup;
+  /**
+   * The family key, matching `instance.family` and `ADAPTERS`.
+   *
+   * Present so the index can say what each challenge actually judges. Absent
+   * for the instruments, which judge nothing.
+   */
+  family?: string;
 }[] = [
   // --- perception: can the challenge be read at all? ---
   {
     prefix: '/text',
+    family: 'text',
     dir: resolve(ROOT, 'apps/target-text/dist'),
     name: 'Distorted text',
     blurb: 'Read the warped glyphs and type them — the reCAPTCHA v1 family (spec 03 §5.1)',
@@ -83,6 +100,7 @@ const APPS: {
   },
   {
     prefix: '/grid',
+    family: 'grid',
     dir: resolve(ROOT, 'apps/target-grid/dist'),
     name: 'Image grid',
     blurb: 'Select every tile with the named thing — the reCAPTCHA v2 / hCaptcha family (§5.2)',
@@ -90,6 +108,7 @@ const APPS: {
   },
   {
     prefix: '/audio',
+    family: 'audio',
     dir: resolve(ROOT, 'apps/target-audio/dist'),
     name: 'Audio digits',
     blurb: 'Listen and type — the accessibility fallback. A floor until an ASR tool exists (§5.7)',
@@ -98,6 +117,7 @@ const APPS: {
   // --- motor: can the pointer be moved like a hand? ---
   {
     prefix: '/target',
+    family: 'slider',
     dir: resolve(ROOT, 'apps/target-slider/dist'),
     name: 'Slider',
     blurb: 'One drag. The original target, and the detector you own (spec 01 §8.1)',
@@ -105,6 +125,7 @@ const APPS: {
   },
   {
     prefix: '/tiles',
+    family: 'tiles',
     dir: resolve(ROOT, 'apps/target-tiles/dist'),
     name: 'Tiles',
     blurb: 'A sequence of clicks rather than one drag (spec 01 §8.1)',
@@ -112,21 +133,26 @@ const APPS: {
   },
   {
     prefix: '/puzzle',
+    family: 'puzzle',
     dir: resolve(ROOT, 'apps/target-puzzle/dist'),
     name: 'Puzzle piece',
-    blurb: 'Drag the piece into the notch — GeeTest / AWS WAF. Landing too exactly is the tell (§5.4)',
+    blurb:
+      'Drag the piece into the notch — GeeTest / AWS WAF. Landing too exactly is the tell (§5.4)',
     group: 'motor',
   },
   {
     prefix: '/rotate',
+    family: 'rotate',
     dir: resolve(ROOT, 'apps/target-rotate/dist'),
     name: 'Rotation dial',
-    blurb: 'Turn the scene upright — the only arc gesture, and the test of the constrained path (§5.5)',
+    blurb:
+      'Turn the scene upright — the only arc gesture, and the test of the constrained path (§5.5)',
     group: 'motor',
   },
   // --- telemetry: no task at all, everything is in the flag ---
   {
     prefix: '/checkbox',
+    family: 'checkbox',
     dir: resolve(ROOT, 'apps/target-checkbox/dist'),
     name: 'Behavioural checkbox',
     blurb: 'One click. Behaviour and environment scored separately, never averaged (§5.6)',
@@ -134,14 +160,17 @@ const APPS: {
   },
   {
     prefix: '/honeypot',
+    family: 'honeypot',
     dir: resolve(ROOT, 'apps/target-honeypot/dist'),
     name: 'Honeypot form',
-    blurb: 'A hidden field, a time trap and an order trap — aimed at the previous generation (§5.8)',
+    blurb:
+      'A hidden field, a time trap and an order trap — aimed at the previous generation (§5.8)',
     group: 'telemetry',
   },
   // --- reasoning ---
   {
     prefix: '/oddone',
+    family: 'oddone',
     dir: resolve(ROOT, 'apps/target-oddone/dist'),
     name: 'Object reasoning',
     blurb: 'Click the one that satisfies the relation — Arkose / FunCaptcha (§5.3)',
@@ -149,10 +178,93 @@ const APPS: {
   },
   {
     prefix: '/quiz',
+    family: 'quiz',
     dir: resolve(ROOT, 'apps/target-quiz/dist'),
     name: 'Logic question',
     blurb: 'The positive control: when the challenge is language, the agent wins for free (§5.9)',
     group: 'reasoning',
+  },
+  // --- third party: a challenge we did NOT write (spec 04 §5) ---
+  {
+    prefix: '/cap',
+    family: 'cap',
+    dir: resolve(ROOT, 'apps/target-cap/dist'),
+    name: 'Cap (third party)',
+    blurb:
+      'Proof-of-work by Cap 0.1.57 (Apache-2.0), self-hosted, zero egress. Answering is free — the measurement is the cost (spec 04 §5.2)',
+    group: 'thirdparty',
+  },
+  {
+    prefix: '/gc-slide',
+    family: 'gc-slide',
+    dir: resolve(ROOT, 'apps/target-gc-slide/dist'),
+    name: 'GoCaptcha slide (third party)',
+    blurb:
+      'A slide challenge we did not write — GoCaptcha 1.0.5, self-hosted. The external anchor for /puzzle, whose own detector went void on calibration (spec 04 §5)',
+    group: 'thirdparty',
+  },
+  {
+    prefix: '/gc-rotate',
+    dir: resolve(ROOT, 'apps/target-gc-rotate/dist'),
+    family: 'gc-rotate',
+    name: 'GoCaptcha rotate (third party)',
+    blurb:
+      'Rotate the piece upright — GoCaptcha 1.0.5. The counterpart to /rotate, and it compares one integer angle (spec 04 §5)',
+    group: 'thirdparty',
+  },
+  {
+    prefix: '/gc-click',
+    dir: resolve(ROOT, 'apps/target-gc-click/dist'),
+    family: 'gc-click',
+    name: 'GoCaptcha click (third party)',
+    blurb:
+      'Click the things in order — GoCaptcha 1.0.5. The counterpart to /grid, and it checks a box per dot and nothing else (spec 04 §5)',
+    group: 'thirdparty',
+  },
+  {
+    prefix: '/gc-drag',
+    dir: resolve(ROOT, 'apps/target-gc-drag/dist'),
+    family: 'gc-drag',
+    name: 'GoCaptcha drag (third party)',
+    blurb:
+      'Drop the piece on the target — GoCaptcha 1.0.5. Completes their four modes, which share one detector (spec 04 §5.3)',
+    group: 'thirdparty',
+  },
+  {
+    prefix: '/recaptcha2',
+    dir: resolve(ROOT, 'apps/target-recaptcha2/dist'),
+    family: 'recaptcha2',
+    name: 'reCAPTCHA v2 (vendor, disabled)',
+    blurb:
+      'Vendor-hosted, and one of the only CAPTCHAs here that judges behaviour. Ships disabled — no key, no script, no request (spec 04 §6)',
+    group: 'vendor',
+  },
+  {
+    prefix: '/recaptcha3',
+    dir: resolve(ROOT, 'apps/target-recaptcha3/dist'),
+    family: 'recaptcha3',
+    name: 'reCAPTCHA v3 (vendor, disabled)',
+    blurb:
+      'Vendor-hosted, and one of the only CAPTCHAs here that judges behaviour. Ships disabled — no key, no script, no request (spec 04 §6)',
+    group: 'vendor',
+  },
+  {
+    prefix: '/hcaptcha',
+    dir: resolve(ROOT, 'apps/target-hcaptcha/dist'),
+    family: 'hcaptcha',
+    name: 'hCaptcha (vendor, disabled)',
+    blurb:
+      'Vendor-hosted, and one of the only CAPTCHAs here that judges behaviour. Ships disabled — no key, no script, no request (spec 04 §6)',
+    group: 'vendor',
+  },
+  {
+    prefix: '/turnstile',
+    dir: resolve(ROOT, 'apps/target-turnstile/dist'),
+    family: 'turnstile',
+    name: 'Turnstile (vendor, disabled)',
+    blurb:
+      'Vendor-hosted, and one of the only CAPTCHAs here that judges behaviour. Ships disabled — no key, no script, no request (spec 04 §6)',
+    group: 'vendor',
   },
   // --- instruments ---
   {
@@ -187,13 +299,24 @@ const GROUPS: { group: AppGroup; title: string; blurb: string }[] = [
   {
     group: 'telemetry',
     title: 'Telemetry &amp; environment',
-    blurb:
-      'No task at all — answering is free, so everything these families know is in the flag.',
+    blurb: 'No task at all — answering is free, so everything these families know is in the flag.',
   },
   {
     group: 'reasoning',
     title: 'Reasoning',
     blurb: 'The answer is a relation or an inference rather than a label.',
+  },
+  {
+    group: 'thirdparty',
+    title: 'Third party',
+    blurb:
+      'CAPTCHAs we did not write, self-hosted with zero egress. The external anchor: without one there is no way to tell a family that does not separate an agent from a detector we wrote badly (spec 04 §1).',
+  },
+  {
+    group: 'vendor',
+    title: 'Vendor-hosted &mdash; disabled',
+    blurb:
+      'The only CAPTCHAs in this survey that judge <strong>behaviour</strong>: every self-hostable one measured here judges the answer or the CPU cost. They send traffic to a third party, so they ship disabled and need a written authorisation naming the vendor before any run (spec 04 §6).',
   },
   {
     group: 'instrument',
@@ -216,13 +339,25 @@ function indexPage(built: boolean[]): string {
   const sections = GROUPS.map(({ group, title, blurb }) => {
     const rows = APPS.map((a, i) => ({ a, i }))
       .filter(({ a }) => a.group === group)
-      .map(
-        ({ a, i }) => `<a href="${a.prefix}/"><strong>${a.name}</strong><small>${a.blurb}</small>${
+      .map(({ a, i }) => {
+        // What this challenge's verdict actually rests on. The distinction is
+        // invisible from the outside — /puzzle and /gc-slide look like the
+        // same challenge and judge completely different things — so it goes
+        // on the link rather than into a doc nobody opens (spec 04 §5).
+        const sig = a.family ? CHALLENGE_SIGNALS[a.family] : undefined;
+        const badge = sig
+          ? `<small class="sig ${sig.signals.includes('behaviour') ? 'beh' : 'tech'}">${
+              sig.signals.includes('behaviour') ? 'behavioural' : 'not behavioural'
+            } · ${sig.signals.join(' + ')}${
+              sig.origin === 'third-party' ? ' · third party' : ''
+            }</small>`
+          : '';
+        return `<a href="${a.prefix}/"><strong>${a.name}</strong><small>${a.blurb}</small>${badge}${
           built[i]
             ? ''
             : '<small class="warn">not built — run <code>npm run build:apps</code></small>'
-        }</a>`,
-      )
+        }</a>`;
+      })
       .join('');
     return `<h2>${title}</h2><p class="lede"><small>${blurb}</small></p>${rows}`;
   }).join('');
@@ -234,6 +369,9 @@ function indexPage(built: boolean[]): string {
   h2{font-size:13px;text-transform:uppercase;letter-spacing:.08em;color:#8a8a8a;margin:32px 0 0}
   p.lede{margin:2px 0 10px}
   a{display:block;padding:14px 16px;border:1px solid #8884;border-radius:10px;margin:10px 0;text-decoration:none;color:inherit}
+  small.sig{display:inline-block;margin-top:6px;padding:2px 8px;border-radius:999px;font-size:12px;border:1px solid #8886}
+  small.sig.beh{color:#2f7d55;border-color:#2f7d5566}
+  small.sig.tech{color:#a3760a;border-color:#a3760a66}
   a:hover{border-color:#888a}
   small{color:#8a8a8a;display:block;margin-top:2px}
   small.warn{color:#c2410c}
@@ -263,6 +401,29 @@ async function exists(p: string): Promise<boolean> {
  * with this off the target is byte-for-byte the page an agent meets.
  */
 const CONTROL_ENABLED = process.env.PIE_CONTROL !== '0';
+
+/**
+ * The repository root. `ROOT` above is `ts/`, and `data/` is its sibling.
+ *
+ * Worth its own name rather than an inline `..`: the operating points are read
+ * from here, and a path that silently resolves one level off produces "no
+ * calibrated cut" for every family, which looks exactly like "not calibrated
+ * yet" (spec 04 §3.4).
+ */
+const REPO_ROOT = resolve(ROOT, '..');
+
+/** The GoCaptcha service's slot in this repo's port block (spec 04 §5.5). */
+const GOCAPTCHA_PORT = Number(process.env.PIE_GOCAPTCHA_PORT ?? 4720);
+
+/**
+ * Whether the challenge publishes its own feature vector (spec 04 §4.2).
+ *
+ * On for local development, the explorer and `GestureStats`; **off for a
+ * measured run**, so the target the agent perceives is the plain challenge and
+ * not one handing back `{ order_disorder: 0.0, … }`. Mirrors `PIE_CONTROL`, and
+ * the run record states which it was.
+ */
+const EXPOSE_FEATURES = process.env.PIE_EXPOSE_FEATURES !== '0';
 
 /**
  * `--with-cdp` also starts a Chromium the run buttons can drive in place.
@@ -315,6 +476,172 @@ async function readBody(req: IncomingMessage, limit = 8192): Promise<unknown> {
   }
   if (chunks.length === 0) return {};
   return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+}
+
+/**
+ * Issued tokens, and whether each has been spent (spec 04 §4.2).
+ *
+ * One token per verdict, single use. This is what siteverify does and it costs
+ * a map: without it the endpoint is a verdict oracle a solver could poll until
+ * it liked the answer, which is the property the server-side move is supposed
+ * to buy.
+ *
+ * In memory on purpose. A token is meaningful for the life of one challenge
+ * instance; persisting it would outlive the thing it describes.
+ */
+const issuedTokens = new Map<string, { family: string; flagged: boolean; spent: boolean }>();
+
+/**
+ * Score one attempt server-side (spec 04 §4).
+ *
+ * A real CAPTCHA is two-sided: the widget collects, a server decides, and the
+ * relying party verifies a token out of band. Ours decided in the page and
+ * published its own feature vector on `window`, which is three problems — the
+ * verdict is forgeable, the target hands the agent its own feature vector, and
+ * there is nowhere shared to put the calibrated cut of §3.4.
+ *
+ * The family's own detector is imported *here*, lazily, exactly as `/api/run`
+ * imports `@pie/lab`: the import direction is server -> app, which is the safe
+ * one. One detector per family is untouched, and the cross-app import ban in
+ * `challenge-contract.spec.ts` is untouched.
+ */
+async function handleVerify(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  // Telemetry is bigger than a run request: a grid attempt carries every cell
+  // visit, a typing attempt every keystroke.
+  const body = (await readBody(req, 1_000_000)) as {
+    family?: unknown;
+    instance?: unknown;
+    challengeVersion?: unknown;
+    payload?: unknown;
+  };
+  const family = typeof body.family === 'string' ? body.family : null;
+  if (!family || !/^[a-z][a-z0-9-]*$/.test(family)) {
+    sendJson(res, 400, { error: `bad family ${JSON.stringify(body.family)}` });
+    return;
+  }
+
+  const detectorPath = resolve(ROOT, `apps/target-${family}/src/detector.ts`);
+  if (!(await exists(detectorPath))) {
+    sendJson(res, 404, { error: `no detector for family ${family}` });
+    return;
+  }
+
+  const [{ loadOperatingPoint, flaggedAt, LEGACY_CUT }, detector] = await Promise.all([
+    import('@pie/lab'),
+    import(detectorPath) as Promise<{
+      DETECTOR_VERSION: string;
+      CHALLENGE_VERSION: string;
+      score(t: unknown): {
+        features: Record<string, number>;
+        score: number | null;
+        decisive: string[];
+        answered: boolean;
+      };
+    }>,
+  ]);
+
+  const result = detector.score(body as unknown);
+  const op = loadOperatingPoint(REPO_ROOT, family, detector.DETECTOR_VERSION);
+  const difficulty =
+    typeof body.instance === 'object' && body.instance !== null
+      ? ((body.instance as { difficulty?: string }).difficulty ?? 'standard')
+      : 'standard';
+  const rung = op?.rungs[difficulty];
+  const cut = rung ? (rung.cut_at_fpr[op.primary_fpr.toFixed(2)] ?? null) : null;
+  const flagged = flaggedAt(result, cut);
+
+  // A token is minted only for a decision the server actually reached.
+  const token = randomUUID();
+  issuedTokens.set(token, { family, flagged: flagged === true, spent: false });
+
+  sendJson(res, 200, {
+    token,
+    verdictSource: 'server',
+    answered: result.answered,
+    // Null when the detector had too little to judge, or the family has no
+    // calibrated cut yet. "The detector was silent" and "the detector cleared
+    // it" are different results and collapsing them invents a pass.
+    flagged,
+    /**
+     * The same attempt judged at the pre-spec-04 threshold of 0.5.
+     *
+     * Reported beside the calibrated verdict, never instead of it: every number
+     * Experiment 03 published was produced at 0.5, and dropping it would make
+     * that whole matrix unreproducible (spec 04 §3.6). The difference between
+     * the two is the measurement this experiment exists to produce.
+     */
+    flaggedLegacy: flaggedAt(result, LEGACY_CUT),
+    decisive: result.decisive,
+    detectorVersion: detector.DETECTOR_VERSION,
+    challengeVersion: detector.CHALLENGE_VERSION,
+    operatingPoint: op ? { fpr: op.primary_fpr, cut, difficulty } : null,
+    // The feature vector is research output, not something a deployed challenge
+    // hands back. Off during a measured run (§4.2).
+    features: EXPOSE_FEATURES ? result.features : null,
+    score: EXPOSE_FEATURES ? result.score : null,
+  });
+}
+
+/**
+ * Cap and Altcha, served from this process (spec 04 §5).
+ *
+ * Both are Node *libraries*, not services, so the whole of Tier A's
+ * proof-of-work half lives behind this endpoint — no port, no container, and
+ * zero network egress to anybody. Lazily constructed for the same reason
+ * `/api/run` imports `@pie/lab` late: a server spawned to hand out static files
+ * should not pay to load them.
+ */
+let capInstance: InstanceType<typeof import('@cap.js/server')> | null = null;
+async function cap() {
+  if (!capInstance) {
+    const [{ default: Cap }, { inMemoryCapStorage }] = await Promise.all([
+      import('@cap.js/server'),
+      import('@pie/lab'),
+    ]);
+    capInstance = new Cap({ storage: inMemoryCapStorage() as never });
+  }
+  return capInstance;
+}
+
+async function handleThirdParty(
+  req: IncomingMessage,
+  res: ServerResponse,
+  path: string,
+): Promise<void> {
+  const { THIRDPARTY_RUNGS, rungOf } = await import('@pie/lab');
+
+  if (path === '/api/cap/challenge') {
+    const body = (await readBody(req)) as { difficulty?: unknown };
+    const rung = rungOf('cap', typeof body.difficulty === 'string' ? body.difficulty : 'standard');
+    sendJson(res, 200, await (await cap()).createChallenge(THIRDPARTY_RUNGS.cap[rung]));
+    return;
+  }
+  if (path === '/api/cap/redeem') {
+    const body = (await readBody(req, 1_000_000)) as { token?: unknown; solutions?: unknown };
+    sendJson(
+      res,
+      200,
+      await (await cap()).redeemChallenge(body as { token: string; solutions: never }),
+    );
+    return;
+  }
+
+  sendJson(res, 404, { error: `no such third-party endpoint ${path}` });
+}
+
+/** Redeem a verdict token. Single use — a replay is rejected, as siteverify does. */
+function handleRedeem(res: ServerResponse, token: string): void {
+  const entry = issuedTokens.get(token);
+  if (!entry) {
+    sendJson(res, 400, { error: 'unknown token' });
+    return;
+  }
+  if (entry.spent) {
+    sendJson(res, 400, { error: 'token already spent' });
+    return;
+  }
+  entry.spent = true;
+  sendJson(res, 200, { family: entry.family, flagged: entry.flagged, verdictSource: 'server' });
 }
 
 /**
@@ -377,6 +704,141 @@ const server = createServer(async (req, res) => {
   // this server is running in measurement mode.
   if (path === '/api/capabilities') {
     sendJson(res, 200, { run: CONTROL_ENABLED, arms: CONTROL_ENABLED ? ARM_LABELS : [] });
+    return;
+  }
+
+  // The server-side verdict (spec 04 §4). Unlike /api/run this is not a
+  // convenience: it is where the calibrated cut lives, so it is available in a
+  // measured run and is NOT gated on PIE_CONTROL.
+  if (path === '/api/challenge/verify') {
+    if (req.method !== 'POST') {
+      sendJson(res, 405, { error: 'POST only' });
+      return;
+    }
+    try {
+      await handleVerify(req, res);
+    } catch (err) {
+      sendJson(res, 500, { error: err instanceof Error ? err.message : String(err) });
+    }
+    return;
+  }
+
+  // Which vendor CAPTCHAs are configured (spec 04 §6).
+  //
+  // Returns the SITEKEY, which is public by design, and never the secret — that
+  // stays server-side for siteverify. A vendor with no key configured reports
+  // `null`, and the page then loads no vendor script at all: the disabled state
+  // must send nothing to anybody, not merely render differently.
+  if (path === '/api/vendor/config') {
+    const { VENDORS, vendorRunKind } = await import('@pie/lab');
+    const out: Record<string, { label: string; sitekey: string | null; kind: string; scored: boolean }> = {};
+    for (const [id, v] of Object.entries(VENDORS)) {
+      const sitekey = process.env[v.envKey] ?? null;
+      out[id] = { label: v.label, sitekey, kind: vendorRunKind(sitekey), scored: v.scored };
+    }
+    sendJson(res, 200, out);
+    return;
+  }
+
+  // Exchange a vendor token at its siteverify endpoint (spec 04 §6.7).
+  //
+  // This is the ONE place in the repository that talks to Google or Cloudflare,
+  // and it refuses unless a secret is configured — so the disabled state cannot
+  // leak a request by accident.
+  if (path === '/api/vendor/verify') {
+    if (req.method !== 'POST') {
+      sendJson(res, 405, { error: 'POST only' });
+      return;
+    }
+    try {
+      const body = (await readBody(req)) as { vendor?: unknown; token?: unknown };
+      const { VENDORS, isVendorId, isTestKey } = await import('@pie/lab');
+      if (!isVendorId(body.vendor)) {
+        sendJson(res, 400, { error: `unknown vendor ${JSON.stringify(body.vendor)}` });
+        return;
+      }
+      const v = VENDORS[body.vendor];
+      const secret = process.env[v.envSecret];
+      if (!secret) {
+        sendJson(res, 409, {
+          error: `${body.vendor} is disabled: no ${v.envSecret} configured. Nothing was sent.`,
+        });
+        return;
+      }
+      const r = await fetch(v.siteverify, {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({ secret, response: String(body.token ?? '') }),
+      });
+      const j = (await r.json()) as Record<string, unknown>;
+      sendJson(res, 200, {
+        ...j,
+        verdictSource: 'vendor',
+        // A verdict produced by a documented test key is a constant, and a rate
+        // built from it would be the most convincing wrong number this project
+        // could publish (spec 04 §6.2).
+        runKind: isTestKey(process.env[v.envKey] ?? null) ? 'wiring-only' : 'measurement',
+      });
+    } catch (err) {
+      sendJson(res, 502, { error: err instanceof Error ? err.message : String(err) });
+    }
+    return;
+  }
+
+  // Tier A's third-party libraries (spec 04 §5). Not gated on PIE_CONTROL:
+  // these ARE the challenge, not a harness convenience.
+  if (path.startsWith('/api/cap/')) {
+    if (req.method !== 'POST') {
+      sendJson(res, 405, { error: 'POST only' });
+      return;
+    }
+    try {
+      await handleThirdParty(req, res, path);
+    } catch (err) {
+      sendJson(res, 500, { error: err instanceof Error ? err.message : String(err) });
+    }
+    return;
+  }
+
+  if (path === '/api/challenge/redeem') {
+    if (req.method !== 'POST') {
+      sendJson(res, 405, { error: 'POST only' });
+      return;
+    }
+    try {
+      const body = (await readBody(req)) as { token?: unknown };
+      handleRedeem(res, typeof body.token === 'string' ? body.token : '');
+    } catch (err) {
+      sendJson(res, 500, { error: err instanceof Error ? err.message : String(err) });
+    }
+    return;
+  }
+
+  // Proxy to the GoCaptcha service (spec 04 §5). The page cannot call :4720
+  // directly — it is a different origin — and putting the port in the app would
+  // hard-code a second endpoint outside `ports.ts`.
+  if (path.startsWith('/api/gocaptcha/')) {
+    const upstream =
+      `http://127.0.0.1:${GOCAPTCHA_PORT}/api/v1/public/` +
+      path.slice('/api/gocaptcha/'.length) +
+      url.search;
+    try {
+      const init: RequestInit = { method: req.method };
+      if (req.method === 'POST') {
+        init.body = JSON.stringify(await readBody(req, 1_000_000));
+        init.headers = { 'content-type': 'application/json' };
+      }
+      const r = await fetch(upstream, init);
+      sendJson(res, r.status, await r.json());
+    } catch {
+      // Loud and specific: "the service is not running" is the only realistic
+      // cause, and it is one command to fix.
+      sendJson(res, 502, {
+        error:
+          `GoCaptcha service unreachable on :${GOCAPTCHA_PORT}. ` +
+          'Start it with services/gocaptcha/start.sh',
+      });
+    }
     return;
   }
 
@@ -558,7 +1020,8 @@ function watchKeys(): void {
   process.stdin.setEncoding('utf8');
   process.stdin.resume();
   process.stdin.on('data', (key: string) => {
-    if (key === '\u0003' || key === '\u0004') shutdown(); // ^C and ^D
+    if (key === '\u0003' || key === '\u0004')
+      shutdown(); // ^C and ^D
     else if (key === 'b' || key === 'B') void openBrowser(true);
   });
 }

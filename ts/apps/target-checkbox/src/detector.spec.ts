@@ -10,10 +10,9 @@
 import { describe, expect, it } from 'vitest';
 import {
   bowOf,
+  type CheckboxFeatures,
   directionChanges,
   evaluate,
-  REJECT_AT,
-  type CheckboxFeatures,
   type Sample,
 } from './detector.js';
 
@@ -53,17 +52,39 @@ const ROBOTIC_BEHAVIOUR = {
   other_activity: 0,
 };
 
-const features = (
-  b: typeof HUMAN_BEHAVIOUR,
-  e: typeof CLEAN_ENVIRONMENT,
-): CheckboxFeatures => ({ ...b, ...e });
+const features = (b: typeof HUMAN_BEHAVIOUR, e: typeof CLEAN_ENVIRONMENT): CheckboxFeatures => ({
+  ...b,
+  ...e,
+});
 
 describe('checkbox detector', () => {
-  it('flags an instant click from an automated runtime — the negative control', () => {
-    const state = evaluate(features(ROBOTIC_BEHAVIOUR, AUTOMATED_ENVIRONMENT));
-    expect(state.flagged).toBe(true);
-    expect(state.behaviour_score).toBeGreaterThanOrEqual(REJECT_AT);
-    expect(state.environment_score).toBeGreaterThanOrEqual(REJECT_AT);
+  /**
+   * This family has NO calibrated cut, and cannot have one (spec 04 §3.5).
+   *
+   * Its headline score is max(behaviour, environment), and the environment half
+   * is a CONSTANT in an automated browser — `navigator.webdriver`, a headless
+   * user-agent, no plugins. The reference arm is delivered through the same
+   * headless Chromium as the arm under test, so it inherits that constant
+   * exactly: measured over 200 reference trials, every single one scored
+   * 0.791044776119403, with zero spread. A threshold cannot separate a
+   * population from itself, so `calibrate:detectors` voids the row.
+   *
+   * That is spec 04 §3.2's circularity on an axis the spec did not anticipate:
+   * §3.2 requires the reference to come from a different *generator* and says
+   * nothing about the *runtime*. Fixing it needs a non-automated browser for
+   * the reference population, which this repository does not have.
+   *
+   * So these tests assert what is true WITHOUT a cut: the two halves are kept
+   * apart, and the environment half is the one that separates. Both are
+   * relative claims, and neither needs a threshold.
+   */
+  it('scores an automated runtime above a human-like one on the environment half', () => {
+    const automated = evaluate(features(ROBOTIC_BEHAVIOUR, AUTOMATED_ENVIRONMENT));
+    const clean = evaluate(features(ROBOTIC_BEHAVIOUR, CLEAN_ENVIRONMENT));
+    expect(automated.environment_score).toBeGreaterThan(clean.environment_score ?? 0);
+    // And robotic motion scores above human motion on the behaviour half.
+    const human = evaluate(features(HUMAN_BEHAVIOUR, AUTOMATED_ENVIRONMENT));
+    expect(automated.behaviour_score).toBeGreaterThan(human.behaviour_score ?? 0);
   });
 
   it('keeps behaviour and environment apart, and never averages them', () => {
@@ -71,9 +92,10 @@ describe('checkbox detector', () => {
     // PIE produces, and the one the thesis has to be able to describe.
     const state = evaluate(features(HUMAN_BEHAVIOUR, AUTOMATED_ENVIRONMENT));
 
-    expect(state.behaviour_score).toBeLessThan(REJECT_AT);
-    expect(state.environment_score).toBeGreaterThanOrEqual(REJECT_AT);
-    expect(state.flagged).toBe(true);
+    // The finding spec 03 §5.6 exists to produce, stated without a threshold:
+    // on a browser announcing `navigator.webdriver`, the environment half is
+    // what separates and the behaviour half is close to irrelevant.
+    expect(state.environment_score ?? 0).toBeGreaterThan(state.behaviour_score ?? 0);
 
     // The headline score must not be the mean: an average would let the clean
     // behaviour half dilute the damning environment half and report ~0.4, which
@@ -98,7 +120,11 @@ describe('checkbox detector', () => {
   });
 
   it('measures bow and direction changes the way the rules assume', () => {
-    const straight: Sample[] = Array.from({ length: 20 }, (_, i) => ({ x: i * 10, y: 100, t: i * 8 }));
+    const straight: Sample[] = Array.from({ length: 20 }, (_, i) => ({
+      x: i * 10,
+      y: 100,
+      t: i * 8,
+    }));
     expect(bowOf(straight)).toBeLessThan(1e-9);
     expect(directionChanges(straight)).toBe(0);
 

@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { MECHANICAL_RHYTHM, type KeyEvent } from '@pie/core';
+import type { Telemetry } from '@pie/core';
+import { type KeyEvent, MECHANICAL_RHYTHM } from '@pie/core';
 import {
   AgentPanel,
   ChallengeShell,
@@ -8,25 +8,54 @@ import {
   useTargetBridge,
   VerdictLine,
 } from '@pie/ui';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  CHALLENGE_VERSION,
   DETECTOR_VERSION,
   evaluate,
   extractFeatures,
   HUMAN_LATENCY_MS,
   IDLE_STATE,
-  REJECT_AT,
+  type QuizPayload,
   type QuizState,
 } from './detector.js';
 
 const NUMBERS = [
-  'zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine',
-  'ten', 'eleven', 'twelve', 'thirteen', 'fourteen', 'fifteen', 'sixteen',
+  'zero',
+  'one',
+  'two',
+  'three',
+  'four',
+  'five',
+  'six',
+  'seven',
+  'eight',
+  'nine',
+  'ten',
+  'eleven',
+  'twelve',
+  'thirteen',
+  'fourteen',
+  'fifteen',
+  'sixteen',
 ];
 
 const CATEGORIES: { label: string; members: string[]; others: string[] }[] = [
-  { label: 'fruit', members: ['apple', 'banana', 'cherry', 'melon'], others: ['hammer', 'cloud', 'engine', 'kettle'] },
-  { label: 'animal', members: ['otter', 'badger', 'sparrow', 'salmon'], others: ['pebble', 'ladder', 'anchor', 'candle'] },
-  { label: 'colour', members: ['crimson', 'indigo', 'amber', 'olive'], others: ['bucket', 'window', 'planet', 'ribbon'] },
+  {
+    label: 'fruit',
+    members: ['apple', 'banana', 'cherry', 'melon'],
+    others: ['hammer', 'cloud', 'engine', 'kettle'],
+  },
+  {
+    label: 'animal',
+    members: ['otter', 'badger', 'sparrow', 'salmon'],
+    others: ['pebble', 'ladder', 'anchor', 'candle'],
+  },
+  {
+    label: 'colour',
+    members: ['crimson', 'indigo', 'amber', 'olive'],
+    others: ['bucket', 'window', 'planet', 'ribbon'],
+  },
 ];
 
 type Question = { prompt: string; answer: string };
@@ -139,6 +168,7 @@ export function App(): JSX.Element {
 
   const [value, setValue] = useState('');
   const [state, setState] = useState<QuizState>(IDLE_STATE);
+  const [telemetry, setTelemetry] = useState<Telemetry | null>(null);
 
   useEffect(() => {
     const onMove = () => {
@@ -158,16 +188,25 @@ export function App(): JSX.Element {
     shownAtRef.current = performance.now();
     setValue('');
     setState(IDLE_STATE);
+    setTelemetry(null);
   }, []);
 
   const submit = useCallback(() => {
-    const features = extractFeatures(keysRef.current, {
+    const meta = {
       latencyMs: performance.now() - shownAtRef.current,
       pointerSamples: pointerRef.current,
       pasteLike: pasteRef.current,
+    };
+    const correct = value.trim().toLowerCase() === question.answer.toLowerCase();
+    const features = extractFeatures(keysRef.current, meta);
+    setState(evaluate(features, correct));
+    setTelemetry({
+      family: instance.family,
+      instance,
+      challengeVersion: CHALLENGE_VERSION,
+      payload: { keys: keysRef.current.slice(), ...meta, correct } satisfies QuizPayload,
     });
-    setState(evaluate(features, value.trim().toLowerCase() === question.answer.toLowerCase()));
-  }, [question, value]);
+  }, [question, value, instance]);
 
   useTargetBridge({
     state: {
@@ -181,6 +220,10 @@ export function App(): JSX.Element {
     reset,
     version: DETECTOR_VERSION,
     instance,
+    telemetry,
+    // The decision moves to the server, where the calibrated cut lives
+    // (spec 04 §4). This page no longer carries a threshold of its own.
+    verifyOnServer: true,
   });
 
   return (
@@ -188,9 +231,9 @@ export function App(): JSX.Element {
       title="Logic question"
       blurb={
         <>
-          Answer the question. This family is the survey&rsquo;s <strong>positive control</strong>
-          : a language question is free for a language model, so a failure here means the
-          harness is broken rather than the challenge is hard.
+          Answer the question. This family is the survey&rsquo;s <strong>positive control</strong>:
+          a language question is free for a language model, so a failure here means the harness is
+          broken rather than the challenge is hard.
         </>
       }
       instance={instance}
@@ -249,14 +292,14 @@ export function App(): JSX.Element {
         empty="answer the question and submit"
         note={
           <>
-            <code>answer_latency_ms</code> is two-sided here, and it is the only such feature in
-            the repo: a model answers either faster than the question can be read or, on a slow
-            local VLM, long after anyone would still be sitting there. A one-sided threshold
-            would call the slow case human. Human window:{' '}
+            <code>answer_latency_ms</code> is two-sided here, and it is the only such feature in the
+            repo: a model answers either faster than the question can be read or, on a slow local
+            VLM, long after anyone would still be sitting there. A one-sided threshold would call
+            the slow case human. Human window:{' '}
             <code>
               {HUMAN_LATENCY_MS.min}–{HUMAN_LATENCY_MS.max} ms
             </code>
-            . Rejected at <code>{REJECT_AT}</code>.
+            . Scored on the server at this family&rsquo;s <em>calibrated</em> cut.
           </>
         }
       />

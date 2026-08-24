@@ -6,9 +6,6 @@
  * an app bundle, which is exactly why it is a separate package: importing it
  * from `apps/` is a resolution error rather than a runtime surprise.
  */
-export * from './config.js';
-export * from './control.js';
-export * from './browser.js';
 
 /**
  * The fitter itself moved to @pie/core so the browser apps can run it, but it is
@@ -19,22 +16,29 @@ export * from './browser.js';
  */
 export {
   estimateDrift,
+  type FitOptions,
+  type FitReport,
   fitProfile,
   fitProfileWithReport,
   fitTrace,
   MIN_TRACES,
   RECOMMENDED_TRACES,
-  type FitOptions,
-  type FitReport,
   type TraceFit,
 } from '@pie/core';
-
-export * from './schema.js';
-export * from './baselines.js';
 export * from './adapter.js';
+export * from './arms.js';
+export * from './baselines.js';
+export * from './browser.js';
+export * from './config.js';
+export * from './control.js';
+export * from './coverage-report.js';
 export * from './discriminator.js';
-export * from './runner.js';
-export * from './report.js';
+export * from './driver.js';
 export * from './exp02.js';
 export * from './html.js';
-export * from './driver.js';
+export * from './operating-points.js';
+export * from './report.js';
+export * from './runner.js';
+export * from './schema.js';
+export * from './thirdparty.js';
+export * from './vendor.js';

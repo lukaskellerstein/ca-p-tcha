@@ -6,6 +6,12 @@ description: "Step 5: Testing — define DoD, test, fix and repeat until passing
 
 **Every code change must be tested before reporting completion. No exceptions.**
 
+> **How to actually run each layer is [`docs/testing.md`](../../docs/testing.md)** —
+> every command, what each one needs running first, the four nested time limits
+> on a sweep, and how to read a verdict that looks like breakage and is not.
+> This file says *what* to verify; that one says *how*. Read it before a run that
+> costs more than a minute.
+
 ## 5a. Define your Definition of Done
 
 Before testing, **write out your DoD checklist in the conversation** so the user

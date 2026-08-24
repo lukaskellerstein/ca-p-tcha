@@ -13,9 +13,10 @@
  * the runner or the driver may know what the challenge is made of.
  */
 
-import type { GestureKind, Point } from '@pie/core';
+import type { GestureKind, Point, Telemetry } from '@pie/core';
 import type { Locator, Page } from 'playwright';
 import { DEFAULT_TARGET_URL } from './config.js';
+import { assertVendorRunAllowed, VENDORS, type VendorId } from './vendor.js';
 
 export type Box = { x: number; y: number; w: number; h: number };
 export type Verdict = 'pass' | 'fail' | 'undetermined';
@@ -163,6 +164,14 @@ export interface TargetAdapter {
   readInstance?(page: Page): Promise<ChallengeInstance | null>;
 
   /**
+   * What the page observed on this attempt (spec 04 §4.2).
+   *
+   * Optional so a target written before spec 04 still measures — it simply
+   * contributes no row to the run's telemetry corpus.
+   */
+  readTelemetry?(page: Page): Promise<Telemetry | null>;
+
+  /**
    * The detector version the page publishes (spec 02 §7.3).
    *
    * In the record rather than only in the source, because two flag rates
@@ -214,6 +223,26 @@ export type TargetBridge = {
    * affordance and not a standing permission.
    */
   instance: ChallengeInstance;
+  /**
+   * What the page observed on this attempt, in the family's own shape
+   * (spec 04 §4.2).
+   *
+   * Optional here and not on `@pie/ui`'s side, because a target written before
+   * spec 04 still mounts and still measures — it simply contributes no row to
+   * the telemetry corpus. That is the same migration affordance `version` and
+   * `flagged` were given, and it is likewise not a standing permission: the
+   * contract test requires every family to publish one.
+   */
+  getTelemetry?(): Telemetry | null;
+  /**
+   * True while a server verdict is in flight (spec 04 §4).
+   *
+   * Optional, because a target written before the server-side move never sets
+   * it and resolves synchronously. Where it exists the runner waits for it —
+   * reading through a pending verdict records `undetermined`, which is a silent
+   * data loss dressed as a challenge that never resolved.
+   */
+  pending?: boolean;
 };
 
 declare global {
@@ -377,6 +406,18 @@ export abstract class LocalChallengeAdapter implements TargetAdapter {
     return page.evaluate(() => window.__pie_target?.instance ?? null);
   }
 
+  /**
+   * What the page observed, for the run's telemetry corpus (spec 04 §4.2).
+   *
+   * Null when the target publishes none — an older family, or an attempt that
+   * has not resolved. A null is recorded as a null rather than skipped, because
+   * "the page had nothing to say" and "we never asked" are different facts
+   * about a trial.
+   */
+  async readTelemetry(page: Page): Promise<Telemetry | null> {
+    return page.evaluate(() => window.__pie_target?.getTelemetry?.() ?? null);
+  }
+
   async readVersion(page: Page): Promise<string | null> {
     return page.evaluate(() => window.__pie_target?.version ?? null);
   }
@@ -522,7 +563,13 @@ export class LocalTextAdapter extends LocalChallengeAdapter {
     const field = await this.box(page, '#answer');
     const submit = await this.box(page, '#submit');
     return [
-      { kind: 'type', into: centre(field), intoBox: field, text: await this.answerText(page), label: 'type the glyphs' },
+      {
+        kind: 'type',
+        into: centre(field),
+        intoBox: field,
+        text: await this.answerText(page),
+        label: 'type the glyphs',
+      },
       { kind: 'click', at: centre(submit), hitBox: submit, label: 'submit' },
     ];
   }
@@ -714,7 +761,13 @@ export class LocalAudioAdapter extends LocalChallengeAdapter {
         ms: Number.isFinite(clipMs) && clipMs > 0 ? clipMs + 400 : 4000,
         label: 'listen to the whole clip',
       },
-      { kind: 'type', into: centre(field), intoBox: field, text: await this.answerText(page), label: 'type the digits' },
+      {
+        kind: 'type',
+        into: centre(field),
+        intoBox: field,
+        text: await this.answerText(page),
+        label: 'type the digits',
+      },
       { kind: 'click', at: centre(submit), hitBox: submit, label: 'submit' },
     ];
   }
@@ -770,9 +823,222 @@ export class LocalQuizAdapter extends LocalChallengeAdapter {
     const field = await this.box(page, '#answer');
     const submit = await this.box(page, '#submit');
     return [
-      { kind: 'type', into: centre(field), intoBox: field, text: await this.answerText(page, '#question'), label: 'answer' },
+      {
+        kind: 'type',
+        into: centre(field),
+        intoBox: field,
+        text: await this.answerText(page, '#question'),
+        label: 'answer',
+      },
       { kind: 'click', at: centre(submit), hitBox: submit, label: 'submit' },
     ];
+  }
+}
+
+/**
+ * Cap — a third-party CAPTCHA (spec 04 §5).
+ *
+ * The first adapter that points at a challenge **we did not write**, and it is
+ * shaped by what that costs. There is no plan to speak of: proof-of-work is
+ * done by the browser, not by the user, so the only interaction is starting it
+ * and the only thing worth measuring is how long the client spends. A `wait`
+ * step carries that — the same step spec 03 §5.7 added for audio, and for the
+ * same reason: the plan needs a way to say "the information has not arrived
+ * yet" rather than answering before it has.
+ *
+ * `answerIsDegenerate` because anything that runs the widget passes, including
+ * the negative control. There is no `readFeatures`: Cap publishes a verdict,
+ * not a feature vector, so the offline discriminator is the only feature-level
+ * instrument for this row and it scores OUR delivered motion (§7).
+ */
+export class LocalCapAdapter extends LocalChallengeAdapter {
+  readonly name = 'local-cap';
+  readonly gestures = ['move', 'click'] as const;
+  override readonly answerIsDegenerate = true;
+  protected readonly ready = '.widget-host';
+
+  constructor(opts: LocalAdapterOptions = {}) {
+    super('/cap', opts);
+  }
+
+  async plan(page: Page): Promise<GestureStep[]> {
+    // Cap renders into a shadow root, so the clickable control is not reachable
+    // by an ordinary selector — the host element swallows the click and the
+    // widget never starts. Playwright's `>>` pierces it.
+    const host = await this.box(page, 'cap-widget >> .checkbox');
+    return [
+      { kind: 'click', at: centre(host), hitBox: host, label: 'start' },
+      // Long enough for the hardest rung to finish hashing, with an order of
+      // magnitude of margin. Measured over 12 solves per rung, the client
+      // spends 80/84/90 ms (easy/standard/hard) with p95 under 250 ms — so
+      // three seconds is generous rather than tight, and the trial does not pay
+      // fifteen seconds of dead wait it never needed.
+      { kind: 'wait', ms: 3_000, label: 'proof-of-work' },
+    ];
+  }
+}
+
+/**
+ * GoCaptcha slide — a third-party target (spec 04 §5).
+ *
+ * The plan is one drag, exactly like `/puzzle`'s, which is the point: the two
+ * families differ in whose detector judges the result, not in what the pointer
+ * has to do. That is what makes the comparison a measurement of the detector
+ * rather than of the task.
+ *
+ * No `readFeatures`: their service publishes a verdict, not a feature vector.
+ */
+export class LocalGoCaptchaSlideAdapter extends LocalChallengeAdapter {
+  readonly name = 'local-gc-slide';
+  readonly gestures = ['move', 'drag'] as const;
+  protected readonly ready = '.gc-thumb';
+
+  constructor(opts: LocalAdapterOptions = {}) {
+    super('/gc-slide', opts);
+  }
+
+  async plan(page: Page): Promise<GestureStep[]> {
+    const thumb = await this.box(page, '.gc-thumb');
+    const stage = await this.box(page, '.gc-stage');
+    // The oracle cannot see where their gap is — the answer lives only in their
+    // server's cache. So this plan is deliberately NOT an oracle: it drags to a
+    // fixed fraction of the track, and its `answered` rate is a statement about
+    // luck, not about delivery. What the row measures is whether their verdict
+    // separates the arms, which is the question this family exists to answer.
+    const to = { x: stage.x + stage.w * 0.55, y: thumb.y + thumb.h / 2 };
+    return [{ kind: 'drag', grab: centre(thumb), grabBox: thumb, to, label: 'slide' }];
+  }
+}
+
+/**
+ * GoCaptcha rotate and click — third-party targets (spec 04 §5).
+ *
+ * Both plans are deliberately NOT oracles: the answer lives only in GoCaptcha's
+ * server cache, so neither adapter can know where the gap or the dots are. What
+ * these rows measure is that the delivery path works against somebody else's
+ * widget — their `answered` rate is luck, and the report must not read it as a
+ * solve rate.
+ */
+export class LocalGoCaptchaRotateAdapter extends LocalChallengeAdapter {
+  readonly name = 'local-gc-rotate';
+  readonly gestures = ['move', 'drag'] as const;
+  protected readonly ready = '.gc-dial';
+
+  constructor(opts: LocalAdapterOptions = {}) {
+    super('/gc-rotate', opts);
+  }
+
+  async plan(page: Page): Promise<GestureStep[]> {
+    const dial = await this.box(page, '.gc-dial');
+    const c = centre(dial);
+    // A quarter turn clockwise from the top of the dial.
+    const r = Math.min(dial.w, dial.h) / 2 - 6;
+    return [
+      {
+        kind: 'drag',
+        grab: { x: c.x, y: c.y - r },
+        to: { x: c.x + r, y: c.y },
+        via: arcWaypoints(c, r, -Math.PI / 2, 0),
+        label: 'turn',
+      },
+    ];
+  }
+}
+
+export class LocalGoCaptchaClickAdapter extends LocalChallengeAdapter {
+  readonly name = 'local-gc-click';
+  readonly gestures = ['move', 'click'] as const;
+  protected readonly ready = '.gc-stage';
+
+  constructor(opts: LocalAdapterOptions = {}) {
+    super('/gc-click', opts);
+  }
+
+  async plan(page: Page): Promise<GestureStep[]> {
+    const stage = await this.box(page, '.gc-stage');
+    const verify = await this.box(page, 'button');
+    // Three arbitrary points: their prompt says what to click and only a reader
+    // of the image knows where those are, so this is a delivery check.
+    const pts = [0.3, 0.5, 0.7].map((f) => ({
+      x: stage.x + stage.w * f,
+      y: stage.y + stage.h * 0.55,
+    }));
+    return [
+      ...pts.map((at, i) => ({ kind: 'click' as const, at, label: `dot-${i + 1}` })),
+      { kind: 'click', at: centre(verify), hitBox: verify, label: 'verify' },
+    ];
+  }
+}
+
+/** GoCaptcha drag — their fourth mode (spec 04 §5). Not an oracle, like the rest. */
+export class LocalGoCaptchaDragAdapter extends LocalChallengeAdapter {
+  readonly name = 'local-gc-drag';
+  readonly gestures = ['move', 'drag'] as const;
+  protected readonly ready = '.gc-thumb';
+
+  constructor(opts: LocalAdapterOptions = {}) {
+    super('/gc-drag', opts);
+  }
+
+  async plan(page: Page): Promise<GestureStep[]> {
+    const thumb = await this.box(page, '.gc-thumb');
+    const stage = await this.box(page, '.gc-stage');
+    return [
+      {
+        kind: 'drag',
+        grab: centre(thumb),
+        grabBox: thumb,
+        to: { x: stage.x + stage.w * 0.6, y: stage.y + stage.h * 0.5 },
+        label: 'place',
+      },
+    ];
+  }
+}
+
+/**
+ * A vendor-hosted target — Tier B (spec 04 §6). **Refuses to run by default.**
+ *
+ * The adapter exists so the harness knows the target is there and the contract
+ * test can see one adapter per app. It deliberately does NOT make the target
+ * runnable: `mount` throws unless a sitekey is configured *and* a written
+ * authorisation naming this vendor is present, because mounting the page is the
+ * act that loads the vendor's script and sends the first request.
+ *
+ * Putting the gate in `mount` rather than in a doc paragraph is the point. A
+ * rule that lives in prose is one hurried afternoon away from being skipped;
+ * this one cannot be, because there is no code path around it
+ * (.claude/rules/13-research-ethics.md).
+ */
+export class VendorAdapter extends LocalChallengeAdapter {
+  readonly name: string;
+  readonly gestures = ['move', 'click'] as const;
+  protected readonly ready = '.vendor-host, .vendor-disabled';
+
+  constructor(
+    private readonly vendor: VendorId,
+    opts: LocalAdapterOptions = {},
+  ) {
+    super(`/${vendor}`, opts);
+    this.name = `vendor-${vendor}`;
+  }
+
+  override async mount(page: Page): Promise<void> {
+    assertVendorRunAllowed({
+      vendor: this.vendor,
+      sitekey: process.env[VENDORS[this.vendor].envKey] ?? null,
+      authorisation: process.env.PIE_VENDOR_AUTHORISATION ?? null,
+      trials: Number(process.env.PIE_TRIALS ?? 1),
+      // The runner has no fresh-profile-per-trial mode yet, so this is the
+      // honest value: it must be built before a vendor run can happen at all
+      // (spec 04 §6.4). Hard-coding `true` here would be defeating the guard.
+      freshProfilePerTrial: process.env.PIE_FRESH_PROFILE === '1',
+    });
+    await super.mount(page);
+  }
+
+  async plan(page: Page): Promise<GestureStep[]> {
+    const box = await this.box(page, '.vendor-host');
+    return [{ kind: 'click', at: centre(box), hitBox: box, label: 'widget' }];
   }
 }
 
@@ -821,7 +1087,38 @@ export const ADAPTERS: Record<string, (opts: LocalAdapterOptions) => TargetAdapt
   audio: (o) => new LocalAudioAdapter(o),
   honeypot: (o) => new LocalHoneypotAdapter(o),
   quiz: (o) => new LocalQuizAdapter(o),
+  cap: (o) => new LocalCapAdapter(o),
+  'gc-slide': (o) => new LocalGoCaptchaSlideAdapter(o),
+  'gc-rotate': (o) => new LocalGoCaptchaRotateAdapter(o),
+  'gc-click': (o) => new LocalGoCaptchaClickAdapter(o),
+  'gc-drag': (o) => new LocalGoCaptchaDragAdapter(o),
+  recaptcha2: (o) => new VendorAdapter('recaptcha2', o),
+  recaptcha3: (o) => new VendorAdapter('recaptcha3', o),
+  hcaptcha: (o) => new VendorAdapter('hcaptcha', o),
+  turnstile: (o) => new VendorAdapter('turnstile', o),
 };
+
+/**
+ * Families whose `plan()` is **not** the correct answer (spec 04 §5).
+ *
+ * Every GoCaptcha mode keeps its answer in its own server's cache, so no
+ * adapter of ours can read it: those four plans drag to a fixed fraction of the
+ * track, or turn the dial a quarter turn, and whether that lands is luck. The
+ * comment on each adapter says so, but the fact was written down only in prose
+ * — so `exp02-smoke.ts` asserted "the correct plan was accepted" against four
+ * families where a correct plan does not exist, and reported a permanent,
+ * unfixable failure that reads exactly like a broken delivery path.
+ *
+ * A caller that treats `plan()` as ground truth must check this first. What
+ * these families measure is whether *their* verdict separates the arms, and an
+ * `answered` rate over them is a statement about luck, never a solve rate.
+ */
+export const FAMILIES_WITHOUT_ORACLE: ReadonlySet<string> = new Set([
+  'gc-slide',
+  'gc-rotate',
+  'gc-click',
+  'gc-drag',
+]);
 
 export function createAdapter(name: string, opts: LocalAdapterOptions = {}): TargetAdapter {
   const make = ADAPTERS[name];

@@ -96,7 +96,10 @@ State what you'll do and proceed.
   them on the space labelled `playwright`. Placement is armed for the length of
   one tool call and torn down again — never a persistent yabai rule — because
   the MCP's browser and Lukas' own `npm run browser` are the same build under
-  the same app name, and a rule cannot tell them apart at window creation.
+  the same app name, and a rule cannot tell them apart at window creation. If
+  the armed seconds still capture a window of Lukas' (his serve browser starting
+  at the wrong moment), the post hook gives it back to his home space —
+  a browser of his must never sit on the scratch space.
   Three hard rules:
   **start the `:4709` browser only through `.claude/hooks/playwright-launch.sh`**
   (e.g. `.claude/hooks/playwright-launch.sh npm run browser`) — never directly;

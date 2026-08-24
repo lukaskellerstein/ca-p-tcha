@@ -11,9 +11,9 @@
  * together, and it should fail in `npm test` rather than in a run.
  */
 
-import { describe, expect, it } from 'vitest';
-import { readFileSync, readdirSync, existsSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { describe, expect, it } from 'vitest';
 import { ADAPTERS, createAdapter } from '../src/adapter.js';
 
 const ROOT = resolve(import.meta.dirname, '../../..');
@@ -21,6 +21,35 @@ const APPS = resolve(ROOT, 'apps');
 
 /** Every challenge app on disk. Instruments are not targets and are excluded. */
 const CHALLENGE_APPS = readdirSync(APPS).filter((d) => d.startsWith('target-'));
+
+/**
+ * Targets that are somebody else's CAPTCHA (spec 04 §5, §7).
+ *
+ * Most of the rules below assert things about a detector *we* wrote — its own
+ * version string, its own unit spec, its own `score()`, its own seeded
+ * instance. None of that can hold for a challenge we did not write: Cap
+ * publishes a verdict and not a feature vector, its instance comes from its own
+ * generator, and there is no detector of ours to unit-test.
+ *
+ * Exempting them is not a weakening. It is the point of having them — an
+ * external anchor is only external because it does not obey our conventions —
+ * and the exemption is a named list rather than a predicate so that adding one
+ * is a deliberate act.
+ */
+const THIRD_PARTY = new Set([
+  'target-cap',
+  'target-gc-slide',
+  'target-gc-rotate',
+  'target-gc-click',
+  'target-gc-drag',
+  // Vendor-hosted (spec 04 §6). No detector of ours, and they ship disabled —
+  // their adapters refuse to mount without a written authorisation.
+  'target-recaptcha2',
+  'target-recaptcha3',
+  'target-hcaptcha',
+  'target-turnstile',
+]);
+const OWNED = CHALLENGE_APPS.filter((a) => !THIRD_PARTY.has(a));
 
 function sourcesOf(app: string): { path: string; text: string }[] {
   const dir = join(APPS, app, 'src');
@@ -76,7 +105,7 @@ describe('challenge contract (spec 03 §3)', () => {
 
   it('gives every challenge its own detector, with its own version string', () => {
     const versions = new Map<string, string>();
-    for (const app of CHALLENGE_APPS) {
+    for (const app of OWNED) {
       const detector = sourcesOf(app).find((s) => s.path.endsWith('detector.ts'));
       expect(detector, `${app} has no detector.ts`).toBeDefined();
       const match = detector!.text.match(/DETECTOR_VERSION\s*=\s*'([^']+)'/);
@@ -93,16 +122,14 @@ describe('challenge contract (spec 03 §3)', () => {
     // A detector that cannot catch the obvious case has not earned any of its
     // other verdicts (spec 01 §8.5), and the check has to exist per family
     // because each one wrote its own rules.
-    const missing = CHALLENGE_APPS.filter(
-      (app) => !existsSync(join(APPS, app, 'src', 'detector.spec.ts')),
-    );
+    const missing = OWNED.filter((app) => !existsSync(join(APPS, app, 'src', 'detector.spec.ts')));
     // target-tiles predates spec 03 and is covered end-to-end by the lab suite
     // instead; every family added since carries a unit spec.
     expect(missing).toEqual(['target-tiles']);
   });
 
   it('publishes a seeded instance from every challenge page', () => {
-    for (const app of CHALLENGE_APPS) {
+    for (const app of OWNED) {
       const sources = sourcesOf(app);
       const publishes = sources.some(
         (s) => s.text.includes('useTargetBridge') && s.text.includes('instance'),
@@ -152,6 +179,89 @@ describe('challenge contract (spec 03 §3)', () => {
     };
     for (const app of CHALLENGE_APPS) walk(join(APPS, app), app);
     expect(offenders).toEqual([]);
+  });
+
+  it('gives every challenge the uniform detector entry point (spec 04 §4.2)', () => {
+    // The reason this rule exists: the eleven detectors were written page-first
+    // and grew four incompatible contracts — nine `extractFeatures` over
+    // mutually incompatible argument lists, two with none at all, and an
+    // `evaluate` taking `(features, correct)`, `(features, complete)`,
+    // `(features)` or raw samples depending on the family. That is invisible
+    // while each has one caller inside its own app, and it is the blocking
+    // problem the moment the server has to reach all eleven the same way.
+    const missing: string[] = [];
+    for (const app of OWNED) {
+      const detector = sourcesOf(app).find((s) => s.path.endsWith('detector.ts'))!;
+      if (!/export function score\(t: Telemetry\)/.test(detector.text)) {
+        missing.push(`${app} exports no score(t: Telemetry)`);
+      }
+      if (!/CHALLENGE_VERSION\s*=\s*'[^']+'/.test(detector.text)) {
+        missing.push(`${app} declares no CHALLENGE_VERSION`);
+      }
+    }
+    expect(missing).toEqual([]);
+  });
+
+  it('keeps every detector pure enough to run off the page', () => {
+    // `score` has to give the same answer in the page, on the server and inside
+    // scripts/calibrate-detectors.ts, or the operating point of spec 04 §3.4 is
+    // calibrated against one implementation and applied to another. A detector
+    // that reaches for the DOM or the clock cannot do that, and the reach is
+    // easy to add by accident and impossible to see in a rate.
+    const IMPURE = /\b(document|window|navigator|performance\.now|Date\.now|Math\.random)\b/;
+    const offenders: string[] = [];
+    for (const app of OWNED) {
+      const detector = sourcesOf(app).find((s) => s.path.endsWith('detector.ts'))!;
+      // Strip comments AND string literals first. Several detectors discuss
+      // navigator and the DOM at length in prose, and `checkbox-1`'s rule table
+      // carries user-facing explanations like 'navigator.webdriver is set' —
+      // which is a description of a feature, not a reach for one. A rule that
+      // fires on those gets deleted rather than obeyed, which would cost the
+      // real check.
+      const code = detector.text
+        .replace(/\/\*[\s\S]*?\*\//g, '')
+        .replace(/^\s*\/\/.*$/gm, '')
+        .replace(/'(?:[^'\\]|\\.)*'/g, "''")
+        .replace(/"(?:[^"\\]|\\.)*"/g, '""')
+        .replace(/`(?:[^`\\]|\\.)*`/g, '``');
+      if (IMPURE.test(code)) offenders.push(`${detector.path} reaches outside its arguments`);
+    }
+    expect(offenders).toEqual([]);
+  });
+
+  it('publishes telemetry from every challenge page (spec 04 §4.2)', () => {
+    // Without this the run has no corpus to re-score, and Phase 2's parity test
+    // — that moving scoring to the server moved no number — has nothing to
+    // replay.
+    for (const app of OWNED) {
+      const publishes = sourcesOf(app).some(
+        (s) => s.text.includes('useTargetBridge') && s.text.includes('telemetry'),
+      );
+      expect(publishes, `${app} publishes no telemetry`).toBe(true);
+    }
+  });
+
+  it('marks a third-party target as such, and never as one of ours', () => {
+    // The rule spec 04 §7 exists to protect: an owned detector's flag rate and
+    // a third party's are different kinds of number, and a table that pools
+    // them has destroyed the distinction the whole experiment was built on.
+    for (const app of THIRD_PARTY) {
+      const sources = sourcesOf(app);
+      // Two third-party tiers, and they are NOT the same claim: `thirdparty-local`
+      // is self-hosted with zero egress, `vendor` sends traffic to somebody
+      // else. Both must say which (spec 04 §7).
+      const declares = sources.some(
+        (s) =>
+          s.text.includes("verdictSource: 'thirdparty-local'") ||
+          s.text.includes("verdictSource: 'vendor'"),
+      );
+      expect(declares, `${app} does not declare verdictSource`).toBe(true);
+      // It cannot be replayed from a seed we control, and must say so.
+      const honest = sources.some((s) => s.text.includes('reproducible: false'));
+      expect(honest, `${app} claims a replayability it does not have`).toBe(true);
+      // And it must publish no feature vector: we do not have theirs.
+      expect(sources.some((s) => s.text.includes('features: null'))).toBe(true);
+    }
   });
 
   it('marks the families where answering is free', () => {

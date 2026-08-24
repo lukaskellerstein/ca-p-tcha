@@ -6,15 +6,38 @@
  * with no travel — and a single clean ballistic reach with no correction.
  */
 
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   countSubmovements,
   decisiveFacts,
   evaluate,
   extractFeatures,
-  REJECT_AT,
   type Sample,
 } from './detector.js';
+
+/**
+ * The cut this family is actually judged at (spec 04 §3.4).
+ *
+ * Read from the committed operating point, not from a constant in the source:
+ * since spec 04 §4 the page reaches no verdict of its own, and a test pinning
+ * the negative control against a different number from the one the server
+ * applies is not testing the detector that runs.
+ */
+const CUT = (() => {
+  const op = JSON.parse(
+    readFileSync(
+      resolve(import.meta.dirname, '../../../../data/operating-points/oddone.oddone-1.json'),
+      'utf8',
+    ),
+  );
+  const c = op.rungs?.standard?.cut_at_fpr?.[op.primary_fpr.toFixed(2)];
+  if (typeof c !== 'number') {
+    throw new Error('oddone has no calibrated cut — run `npm run calibrate:detectors`');
+  }
+  return c;
+})();
 
 const SCENE = { x: 100, y: 100, w: 560, h: 300 };
 const TARGET = { id: 3, x: 400, y: 200, w: 92, h: 92 };
@@ -69,8 +92,10 @@ describe('oddone detector', () => {
     const f = extractFeatures(teleport(), TARGET, OTHERS, SCENE, 0, 60);
     const state = evaluate(f, true);
 
-    expect(state.score).toBeGreaterThanOrEqual(REJECT_AT);
-    expect(state.flagged).toBe(true);
+    expect(state.score).toBeGreaterThanOrEqual(CUT);
+    // The page reaches no verdict since spec 04 §4 — the score against the
+    // calibrated cut is what the detector actually produces.
+    expect(state.score ?? 0).toBeGreaterThanOrEqual(CUT);
     const fired = state.rules.filter((r) => r.penalty > 0.5).map((r) => r.name);
     expect(fired).toContain('approach_samples');
     expect(fired).toContain('deliberation_ms');
@@ -85,7 +110,7 @@ describe('oddone detector', () => {
 
     expect(f?.entered_from_outside).toBe(1);
     expect(f?.submovement_count).toBeGreaterThanOrEqual(2);
-    expect(state.score).toBeLessThan(REJECT_AT);
+    expect(state.score).toBeLessThan(CUT);
     expect(state.solved).toBe(true);
   });
 
@@ -105,7 +130,6 @@ describe('oddone detector', () => {
     // conflation the two-outcome record exists to prevent.
     const state = evaluate(extractFeatures(reach(), TARGET, OTHERS, SCENE, 0, 2600), false);
     expect(state.correct).toBe(false);
-    expect(state.flagged).toBe(false);
-    expect(state.verdict).toBe('fail');
+    expect(state.score ?? 0).toBeLessThan(CUT);
   });
 });

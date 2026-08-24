@@ -19,22 +19,31 @@
  * adapter returns, one gesture at a time, and verifies each one.
  */
 
-import { analyze, keyRecorderSource, recorderSource, trimToMovement, typingStats } from '@pie/core';
 import type {
   CalibratedProfile,
   GestureKind,
   KeyEvent,
   Manifest,
-  Point,
   RawTrace,
   Sample,
+  Telemetry,
   TypingManifest,
   TypingProfile,
 } from '@pie/core';
-import type { Browser, Page } from 'playwright';
+import { analyze, keyRecorderSource, recorderSource, trimToMovement, typingStats } from '@pie/core';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { type Browser, type BrowserContext, chromium, type Page } from 'playwright';
+import type {
+  ChallengeInstance,
+  GestureStep,
+  PlanGestureKind,
+  TargetAdapter,
+  Verdict,
+} from './adapter.js';
+import { type Arm, applyArm } from './arms.js';
 import { PIEDriver, type ProfileSet } from './driver.js';
-import { linearConstantVelocity } from './baselines.js';
-import type { ChallengeInstance, GestureStep, PlanGestureKind, TargetAdapter, Verdict } from './adapter.js';
 
 /** §8.5 tolerances. */
 export const DELIVERY_TOLERANCE = { peakVelocity: 0.1, duration: 0.05 } as const;
@@ -100,6 +109,14 @@ export type TrialResult = {
   target: string;
   seed: string;
   kind: 'pie' | 'negative-control';
+  /**
+   * Which delivery arm produced it (spec 04 §3.2).
+   *
+   * `kind` could only say pie-or-control, which cannot distinguish the
+   * `stand-in` reference arm from the measurement — and a reference population
+   * silently recorded as `pie` is exactly the circularity §3.2 forbids.
+   */
+  arm: Arm;
   verdict: Verdict;
   score: number | null;
   /**
@@ -114,6 +131,18 @@ export type TrialResult = {
   detector_features: Record<string, number> | null;
   /** Which instance of the family was on screen (spec 03 §3.3). */
   instance: ChallengeInstance | null;
+  /**
+   * What the page observed, in the family's own shape (spec 04 §4.2).
+   *
+   * Kept so a flagged trial can be re-scored against a later detector version
+   * without re-running the browser, and so spec 04 Phase 2's parity test — that
+   * moving scoring to the server moves no number — has a corpus to replay.
+   *
+   * Null when the target publishes none. That is recorded as a null rather than
+   * dropped: "the page had nothing to say" and "we never asked" are different
+   * facts about a trial.
+   */
+  telemetry: Telemetry | null;
   /** The detector that judged it (spec 02 §7.3). */
   detector_version: string | null;
   /** One entry per pointer gesture in the plan. */
@@ -153,7 +182,8 @@ export function compareTyping(
   const i = typingStats(intended.keys.map((k) => ({ key: k.key, down: k.downMs, up: k.upMs })));
   const d = typingStats(delivered);
   const dwellErr = Math.abs(d.dwell_mean_ms - i.dwell_mean_ms) / Math.max(1e-9, i.dwell_mean_ms);
-  const flightErr = Math.abs(d.flight_mean_ms - i.flight_mean_ms) / Math.max(1e-9, i.flight_mean_ms);
+  const flightErr =
+    Math.abs(d.flight_mean_ms - i.flight_mean_ms) / Math.max(1e-9, i.flight_mean_ms);
   return {
     ...meta,
     intended: i,
@@ -201,6 +231,36 @@ export type RunOptions = {
    * differs — so the comparison isolates the motion rather than the route.
    */
   negativeControl?: boolean;
+  /**
+   * Give every trial its own browser profile directory (spec 04 §6.4).
+   *
+   * **Measured, and weaker than spec 04 §6.4 assumed.** The spec argues a fresh
+   * profile is needed because vendors score reputation and "reputation lives in
+   * the profile". Tested directly — write `localStorage` in trial 1, read it in
+   * trial 2 — a fresh *context* isolates it just as completely as a fresh
+   * profile does: both saw `null`. Playwright's `newContext()` is already an
+   * incognito-like profile for cookies, storage and cache.
+   *
+   * So this buys belt-and-braces coverage of profile-level surfaces that a
+   * context may not reset, not the decisive isolation the spec claimed. The
+   * genuine residual dependence between vendor trials is the **IP address**,
+   * which neither approach touches and which cannot be removed without
+   * proxying to disguise origin — something this repository does not build
+   * (spec 04 §6.7). That limitation stands and must be stated in any vendor
+   * result.
+   *
+   * Kept opt-in because it costs a whole browser per trial, and the eleven
+   * local families demonstrably do not need it.
+   */
+  freshProfilePerTrial?: boolean;
+  /**
+   * Which delivery arm to run (spec 04 §3.2).
+   *
+   * Supersedes `negativeControl`, which could only express two of the four and
+   * so could not reach the `stand-in` arm the calibration run needs. The
+   * boolean still works and still means `robotic-line`.
+   */
+  arm?: Arm;
   /** Required by any target whose plan types (spec 03 §4.1). */
   typing?: TypingProfile;
   /** Viewport for every trial. Layout is part of what is being measured. */
@@ -412,25 +472,43 @@ export async function runTrials(
 ): Promise<TrialResult[]> {
   const trials = opts.trials ?? 30;
   const results: TrialResult[] = [];
+  // `arm` is the general form; `negativeControl` is the older boolean and still
+  // means `robotic-line`, so every existing caller keeps working (spec 04 §3.2).
+  const arm: Arm = opts.arm ?? (opts.negativeControl ? 'robotic-line' : 'pie');
 
   for (let i = 0; i < trials; i++) {
     // A fresh context per trial: no cookies, no storage, no state carried from
     // the last attempt into the detector's view of this one.
-    const context = await browser.newContext({
-      viewport: opts.viewport ?? { width: 1280, height: 900 },
-    });
-    const page = await context.newPage();
+    //
+    // `freshProfilePerTrial` goes further and gives each trial its own profile
+    // DIRECTORY, which is what a vendor run needs: a context shares the
+    // browser's profile, and reputation lives in the profile (spec 04 §6.4).
+    const viewport = opts.viewport ?? { width: 1280, height: 900 };
+    let profileDir: string | null = null;
+    let context: BrowserContext;
+    if (opts.freshProfilePerTrial) {
+      profileDir = await mkdtemp(join(tmpdir(), 'pie-profile-'));
+      context = await chromium.launchPersistentContext(profileDir, {
+        headless: true,
+        viewport,
+      });
+    } else {
+      context = await browser.newContext({ viewport });
+    }
+    const page = context.pages()[0] ?? (await context.newPage());
     const result: TrialResult = {
       index: i,
       target: adapter.name,
       seed: '',
       kind: opts.negativeControl ? 'negative-control' : 'pie',
+      arm,
       verdict: 'undetermined',
       score: null,
       answered: null,
       flagged: null,
       detector_features: null,
       instance: null,
+      telemetry: null,
       detector_version: null,
       delivery: [],
       typing: [],
@@ -449,23 +527,15 @@ export async function runTrials(
       const driver = new PIEDriver(profiles, {
         seed,
         cdp: opts.cdp,
-        naive: opts.negativeControl,
+        naive: arm === 'robotic-line' || arm === 'robotic-pw',
         typing: opts.typing,
       });
       result.seed = seed ?? '';
 
-      if (opts.negativeControl) {
-        // Same plan, same driver, same everything except how a machine would
-        // actually do it: straight constant-velocity paths, exact centres,
-        // fixed delays. The plan is identical, so the comparison isolates the
-        // behaviour rather than the route.
-        //
-        // Note it ignores the step's waypoints, and should: cutting the chord
-        // off a rotation dial is precisely what an unsophisticated script does,
-        // and `radial_deviation` is the feature that catches it (spec 03 §5.5).
-        driver.makeGesture = (from: Point, to: Point, s: string) =>
-          linearConstantVelocity(from, to, s);
-      }
+      // Same plan, same driver, same everything except how a machine would
+      // actually do it. The plan is identical, so the comparison isolates the
+      // behaviour rather than the route (`./arms.ts`).
+      applyArm(driver, arm);
 
       const plan = await adapter.plan(page);
       if (plan.length === 0) throw new Error(`${adapter.name}: plan is empty`);
@@ -485,6 +555,23 @@ export async function runTrials(
       // Give the page a moment to run its own pointerup handler.
       await page.waitForTimeout(120);
 
+      // Then wait for a server verdict if one is in flight (spec 04 §4).
+      //
+      // The 120 ms above is a guess about how long a page takes to react; it is
+      // not a guess this code is entitled to make about a network round trip.
+      // A target that verifies server-side publishes `pending`, and reading
+      // through it would record `undetermined` — indistinguishable, in the run
+      // record, from a challenge that genuinely never resolved.
+      await page
+        .waitForFunction(() => window.__pie_target?.pending !== true, undefined, {
+          timeout: 10_000,
+        })
+        .catch(() => {
+          // Left deliberately loud in the result rather than thrown: a verdict
+          // that never arrived is a fact about the trial, not a crash.
+          result.error = 'server verdict still pending after 10s';
+        });
+
       result.verdict = await adapter.readVerdict(page);
       result.score = adapter.readScore ? await adapter.readScore(page) : null;
       result.detector_features = adapter.readFeatures ? await adapter.readFeatures(page) : null;
@@ -493,10 +580,15 @@ export async function runTrials(
         result.answered = outcome.answered;
         result.flagged = outcome.flagged;
       }
+      result.telemetry = adapter.readTelemetry ? await adapter.readTelemetry(page) : null;
     } catch (err) {
       result.error = err instanceof Error ? err.message : String(err);
     } finally {
       await context.close();
+      // Remove the profile, or a long run leaves one directory per trial behind
+      // and the next run's "fresh" profile is only fresh because the disk had
+      // room.
+      if (profileDir) await rm(profileDir, { recursive: true, force: true }).catch(() => {});
     }
 
     results.push(result);

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { Telemetry } from '@pie/core';
 import { Rng } from '@pie/core';
 import {
   AgentPanel,
@@ -8,18 +8,20 @@ import {
   drawClutter,
   drawObject,
   SCENE_KINDS,
+  type SceneKind,
   useChallengeInstance,
   useTargetBridge,
   VerdictLine,
-  type SceneKind,
 } from '@pie/ui';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  type AngleSample,
+  CHALLENGE_VERSION,
   DETECTOR_VERSION,
   evaluate,
   extractFeatures,
   IDLE_STATE,
-  REJECT_AT,
-  type AngleSample,
+  type RotatePayload,
   type RotateState,
 } from './detector.js';
 
@@ -66,6 +68,7 @@ export function App(): JSX.Element {
   const [angle, setAngle] = useState(offset);
   const [knobAngle, setKnobAngle] = useState(-Math.PI / 2);
   const [state, setState] = useState<RotateState>(IDLE_STATE);
+  const [telemetry, setTelemetry] = useState<Telemetry | null>(null);
 
   useEffect(() => {
     setAngle(offset);
@@ -104,6 +107,7 @@ export function App(): JSX.Element {
     setAngle(offset);
     setKnobAngle(-Math.PI / 2);
     setState(IDLE_STATE);
+    setTelemetry(null);
   }, [offset]);
 
   const record = useCallback((ev: PointerEvent | React.PointerEvent) => {
@@ -171,13 +175,26 @@ export function App(): JSX.Element {
       draggingRef.current = false;
       const dial = dialRef.current;
       if (!dial) return;
+      const payload: RotatePayload = {
+        samples: samplesRef.current.slice(),
+        dialRadius: RADIUS,
+        finalErrorDeg: angle,
+        releaseGapMs: ev.timeStamp - lastMoveRef.current,
+        correct: Math.abs(angle) <= rung.tolerance,
+      };
       const features = extractFeatures(
-        samplesRef.current,
-        RADIUS,
-        angle,
-        ev.timeStamp - lastMoveRef.current,
+        payload.samples,
+        payload.dialRadius,
+        payload.finalErrorDeg,
+        payload.releaseGapMs,
       );
-      setState(evaluate(features, Math.abs(angle) <= rung.tolerance));
+      setState(evaluate(features, payload.correct));
+      setTelemetry({
+        family: instance.family,
+        instance,
+        challengeVersion: CHALLENGE_VERSION,
+        payload,
+      });
     };
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
@@ -187,7 +204,7 @@ export function App(): JSX.Element {
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
     };
-  }, [record, angle, rung]);
+  }, [record, angle, rung, instance]);
 
   useTargetBridge({
     state: {
@@ -201,6 +218,10 @@ export function App(): JSX.Element {
     reset,
     version: DETECTOR_VERSION,
     instance,
+    telemetry,
+    // The decision moves to the server, where the calibrated cut lives
+    // (spec 04 §4). This page no longer carries a threshold of its own.
+    verifyOnServer: true,
   });
 
   return (
@@ -217,7 +238,12 @@ export function App(): JSX.Element {
       version={DETECTOR_VERSION}
     >
       <div className="card">
-        <div id="dial" ref={dialRef} data-angle={angle.toFixed(2)} style={{ width: DIAL, height: DIAL }}>
+        <div
+          id="dial"
+          ref={dialRef}
+          data-angle={angle.toFixed(2)}
+          style={{ width: DIAL, height: DIAL }}
+        >
           <canvas
             ref={sceneRef}
             width={DIAL}
@@ -254,11 +280,11 @@ export function App(): JSX.Element {
         empty="turn the dial until the scene is upright"
         note={
           <>
-            <code>radial_deviation</code> is this repo checking its own work: a hand on a knob
-            stays on the arc, and a path drawn between two endpoints cuts the chord. It is the
-            assertion behind the curvature-constrained geometry, and it was written before that
-            geometry existed — a detector written afterwards tends to be written around the
-            engine. Rejected at <code>{REJECT_AT}</code>.
+            <code>radial_deviation</code> is this repo checking its own work: a hand on a knob stays
+            on the arc, and a path drawn between two endpoints cuts the chord. It is the assertion
+            behind the curvature-constrained geometry, and it was written before that geometry
+            existed — a detector written afterwards tends to be written around the engine. Scored on
+            the server at this family&rsquo;s <em>calibrated</em> cut.
           </>
         }
       />

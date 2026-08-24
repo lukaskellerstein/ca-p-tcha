@@ -1,12 +1,14 @@
+import type { Telemetry } from '@pie/core';
+import { AgentPanel, type ChallengeInstance, GestureStats, useTargetBridge } from '@pie/ui';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AgentPanel, GestureStats, useTargetBridge, type ChallengeInstance } from '@pie/ui';
 import {
+  CHALLENGE_VERSION,
   DETECTOR_VERSION,
-  evaluate,
-  IDLE_STATE,
-  REJECT_AT,
   type DetectorSample,
   type DetectorState,
+  evaluate,
+  IDLE_STATE,
+  type SliderPayload,
 } from './detector.js';
 
 const HANDLE_INSET = 4;
@@ -38,6 +40,7 @@ export function App(): JSX.Element {
 
   const [left, setLeft] = useState(HANDLE_INSET);
   const [state, setState] = useState<DetectorState>(IDLE_STATE);
+  const [telemetry, setTelemetry] = useState<Telemetry | null>(null);
   /**
    * The finished gesture, for the stats panel.
    *
@@ -60,6 +63,7 @@ export function App(): JSX.Element {
     setLeft(HANDLE_INSET);
     setState(IDLE_STATE);
     setLastGesture([]);
+    setTelemetry(null);
   }, []);
 
   /**
@@ -111,6 +115,15 @@ export function App(): JSX.Element {
       const reached = !!handle && handle.offsetLeft >= maxX() - zone;
       setState(evaluate(eventsRef.current, reached));
       setLastGesture(eventsRef.current.slice());
+      // What the page observed, for the harness to persist (spec 04 §4.2). The
+      // same inputs `evaluate` just scored, so a replay through `score()`
+      // reproduces this attempt exactly.
+      setTelemetry({
+        family: INSTANCE.family,
+        instance: INSTANCE,
+        challengeVersion: CHALLENGE_VERSION,
+        payload: { samples: eventsRef.current.slice(), reached } satisfies SliderPayload,
+      });
     };
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
@@ -136,15 +149,19 @@ export function App(): JSX.Element {
     reset,
     version: DETECTOR_VERSION,
     instance: INSTANCE,
+    telemetry,
+    // The decision moves to the server, where the calibrated cut lives
+    // (spec 04 §4). This page no longer carries a threshold of its own.
+    verifyOnServer: true,
   });
 
   return (
     <main>
       <h1>Slider challenge</h1>
       <p className="sub">
-        Local target for the PIE red-team lab. This is the detector you own — small
-        and entirely readable, so the lab&rsquo;s findings are about behaviour rather
-        than about an opaque third-party model.
+        Local target for the PIE red-team lab. This is the detector you own — small and entirely
+        readable, so the lab&rsquo;s findings are about behaviour rather than about an opaque
+        third-party model.
       </p>
 
       <div className="card">
@@ -215,9 +232,10 @@ export function App(): JSX.Element {
           </tbody>
         </table>
         <p className="note" style={{ marginTop: 14 }}>
-          Score is a weighted mean of per-feature penalties, in [0, 1]. A gesture
-          scoring at or above <code>{REJECT_AT}</code> is rejected. Every feature is
-          computed from the pointer events this page observed — nothing else.
+          Score is a weighted mean of per-feature penalties, in [0, 1]. A gesture scored on the
+          server at this family&rsquo;s <em>calibrated</em> cut — a threshold measured against a
+          reference population rather than picked by hand. Every feature is computed from the
+          pointer events this page observed — nothing else.
         </p>
       </div>
 

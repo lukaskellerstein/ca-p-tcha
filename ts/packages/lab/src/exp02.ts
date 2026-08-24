@@ -405,6 +405,21 @@ export const FAMILY_SIGNAL: Record<string, string> = {
 export const DEGENERATE_ANSWER = new Set(['checkbox', 'honeypot']);
 
 /**
+ * Families whose FLAG carries no information, by construction (spec 04 §5.2).
+ *
+ * The mirror of `DEGENERATE_ANSWER`, and it exists because proof-of-work has no
+ * human signal at all: the browser does the work, so an agent passes exactly as
+ * a person does and there is nothing for a detector to separate. `flagged` is
+ * false for every arm including the negative control.
+ *
+ * Without this the acceptance check reads "the control was not flagged" and
+ * declares the row decoration — which is exactly backwards. The control
+ * escaping IS the expected result here, and what the family actually reports is
+ * the `cost` column instead.
+ */
+export const DEGENERATE_FLAG = new Set(['cap']);
+
+/**
  * The coverage matrix (spec 03 §6.1) — one row per family.
  *
  * This is the survey's actual output, and it is deliberately not the 2x2: the

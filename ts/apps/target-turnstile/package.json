@@ -1,0 +1,19 @@
+{
+  "name": "target-turnstile",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "turnstile — a third-party challenge we did not write.",
+  "scripts": {
+    "dev": "vite --port 4740 --strictPort",
+    "build": "vite build",
+    "preview": "vite preview --port 4740 --strictPort"
+  },
+  "dependencies": {
+    "@pie/core": "*",
+    "@pie/ui": "*",
+    "go-captcha-react": "1.0.5",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  }
+}

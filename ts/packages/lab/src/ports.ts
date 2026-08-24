@@ -26,6 +26,12 @@
  *               listed in scripts/serve.ts: text, grid, oddone, puzzle, rotate,
  *               checkbox, audio, honeypot, quiz
  *
+ *   4730-4739   vite dev servers for the spec 04 apps, in the order they are
+ *               listed in scripts/serve.ts: cap
+ *
+ * Spec 04 §5.5 grew the block to **4700-4739** for the third-party targets. It
+ * is still contiguous and still below the ephemeral range.
+ *
  * Nothing listens on a dev port during a measured run: those are `npm run dev:*`
  * only, and the lab always talks to 4700.
  */

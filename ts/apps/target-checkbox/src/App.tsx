@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import type { Telemetry } from '@pie/core';
 import {
   AgentPanel,
   ChallengeShell,
@@ -8,16 +8,16 @@ import {
   useTargetBridge,
   VerdictLine,
 } from '@pie/ui';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  bowOf,
-  DETECTOR_VERSION,
-  directionChanges,
-  evaluate,
-  IDLE_STATE,
-  REJECT_AT,
-  type CheckboxFeatures,
+  CHALLENGE_VERSION,
+  type CheckboxPayload,
   type CheckboxState,
+  DETECTOR_VERSION,
   type EnvironmentFeatures,
+  evaluate,
+  extractFeatures,
+  IDLE_STATE,
   type Sample,
 } from './detector.js';
 
@@ -69,13 +69,14 @@ export function App(): JSX.Element {
 
   const [checked, setChecked] = useState(false);
   const [state, setState] = useState<CheckboxState>(IDLE_STATE);
+  const [telemetry, setTelemetry] = useState<Telemetry | null>(null);
 
   useEffect(() => {
     const onMove = (ev: PointerEvent) => {
-      const list =
-        typeof ev.getCoalescedEvents === 'function' ? ev.getCoalescedEvents() : null;
+      const list = typeof ev.getCoalescedEvents === 'function' ? ev.getCoalescedEvents() : null;
       if (list && list.length > 0) {
-        for (const c of list) samplesRef.current.push({ x: c.clientX, y: c.clientY, t: c.timeStamp });
+        for (const c of list)
+          samplesRef.current.push({ x: c.clientX, y: c.clientY, t: c.timeStamp });
       } else {
         samplesRef.current.push({ x: ev.clientX, y: ev.clientY, t: ev.timeStamp });
       }
@@ -100,30 +101,37 @@ export function App(): JSX.Element {
     readyAtRef.current = performance.now();
     setChecked(false);
     setState(IDLE_STATE);
+    setTelemetry(null);
   }, []);
 
-  const onClick = useCallback((ev: React.PointerEvent<HTMLDivElement>) => {
-    const box = ev.currentTarget.getBoundingClientRect();
-    const samples = samplesRef.current;
-    // The approach is the last second of motion: what happened a minute ago on
-    // another part of the page says nothing about this click.
-    const approach = samples.filter((s) => ev.timeStamp - s.t <= 1000);
+  const onClick = useCallback(
+    (ev: React.PointerEvent<HTMLDivElement>) => {
+      const box = ev.currentTarget.getBoundingClientRect();
+      // The page *observes*; the detector *reduces*. The environment block is
+      // read here because `navigator`, the plugin list and the WebGL renderer
+      // are only visible in the page — nothing downstream can re-derive them
+      // (spec 04 §4.2).
+      const payload: CheckboxPayload = {
+        samples: samplesRef.current.slice(),
+        readyAtMs: readyAtRef.current,
+        clickAtMs: ev.timeStamp,
+        click: { x: ev.clientX, y: ev.clientY },
+        box: { left: box.left, top: box.top, width: box.width, height: box.height },
+        otherActivity: otherActivityRef.current,
+        environment: readEnvironment(),
+      };
 
-    const features: CheckboxFeatures = {
-      pointer_samples: samples.length,
-      page_dwell_ms: ev.timeStamp - readyAtRef.current,
-      approach_bow: bowOf(approach),
-      direction_changes: directionChanges(approach),
-      landing_offset:
-        Math.hypot(ev.clientX - (box.left + box.width / 2), ev.clientY - (box.top + box.height / 2)) /
-        Math.max(1, box.width),
-      other_activity: otherActivityRef.current,
-      ...readEnvironment(),
-    };
-
-    setChecked(true);
-    setState(evaluate(features));
-  }, []);
+      setChecked(true);
+      setState(evaluate(extractFeatures(payload)));
+      setTelemetry({
+        family: instance.family,
+        instance,
+        challengeVersion: CHALLENGE_VERSION,
+        payload,
+      });
+    },
+    [instance],
+  );
 
   useTargetBridge({
     state: {
@@ -149,6 +157,10 @@ export function App(): JSX.Element {
     reset,
     version: DETECTOR_VERSION,
     instance,
+    telemetry,
+    // The decision moves to the server, where the calibrated cut lives
+    // (spec 04 §4). This page no longer carries a threshold of its own.
+    verifyOnServer: true,
   });
 
   const behaviour = state.rules.filter((r) => r.half === 'behaviour');
@@ -202,8 +214,8 @@ export function App(): JSX.Element {
         note={
           <>
             <strong>Behaviour.</strong> Everything a motor model can shape: how the pointer
-            approached, how long the page was open, where inside the box the click landed.
-            Rejected on its own at <code>{REJECT_AT}</code>.
+            approached, how long the page was open, where inside the box the click landed. Scored on
+            the server at this family&rsquo;s <em>calibrated</em> cut.
           </>
         }
       />
@@ -214,12 +226,11 @@ export function App(): JSX.Element {
         note={
           <>
             <strong>Environment.</strong> What the browser says it is —{' '}
-            <code>navigator.webdriver</code>, the user agent, the WebGL renderer. PIE moves
-            none of it, and this repo deliberately adds nothing that does: a
-            fingerprint-masking kit is detection evasion whatever it is called, and the finding
-            is more useful than the workaround. If this half separates at ~1.0 while behaviour
-            does not, the honest conclusion is that the defence that works here has nothing to
-            do with behaviour.
+            <code>navigator.webdriver</code>, the user agent, the WebGL renderer. PIE moves none of
+            it, and this repo deliberately adds nothing that does: a fingerprint-masking kit is
+            detection evasion whatever it is called, and the finding is more useful than the
+            workaround. If this half separates at ~1.0 while behaviour does not, the honest
+            conclusion is that the defence that works here has nothing to do with behaviour.
           </>
         }
       />

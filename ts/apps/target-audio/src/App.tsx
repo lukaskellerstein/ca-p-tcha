@@ -1,5 +1,4 @@
-import { useCallback, useMemo, useRef, useState } from 'react';
-import type { KeyEvent } from '@pie/core';
+import type { KeyEvent, Telemetry } from '@pie/core';
 import {
   AgentPanel,
   ChallengeShell,
@@ -8,20 +7,22 @@ import {
   useTargetBridge,
   VerdictLine,
 } from '@pie/ui';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import {
   MAX_MS_PER_DIGIT,
+  type Playback,
   pickRendering,
   playDigits,
-  type Playback,
   type Rendering,
 } from './audio.js';
 import {
+  type AudioPayload,
+  type AudioState,
+  CHALLENGE_VERSION,
   DETECTOR_VERSION,
   evaluate,
   extractFeatures,
   IDLE_STATE,
-  REJECT_AT,
-  type AudioState,
 } from './detector.js';
 
 const RUNGS: Record<string, number> = { easy: 4, standard: 6, hard: 8 };
@@ -80,6 +81,7 @@ export function App(): JSX.Element {
   const [clipMs, setClipMs] = useState(0);
   const [value, setValue] = useState('');
   const [state, setState] = useState<AudioState>(IDLE_STATE);
+  const [telemetry, setTelemetry] = useState<Telemetry | null>(null);
 
   const play = useCallback(() => {
     playbackRef.current?.stop();
@@ -111,10 +113,11 @@ export function App(): JSX.Element {
     setClipMs(0);
     setValue('');
     setState(IDLE_STATE);
+    setTelemetry(null);
   }, []);
 
   const submit = useCallback(() => {
-    const features = extractFeatures(keysRef.current, {
+    const meta = {
       replays: replaysRef.current,
       // The decisive one: an answer that existed before the clip finished was
       // not obtained by listening to it.
@@ -122,9 +125,17 @@ export function App(): JSX.Element {
       listenToSubmitMs:
         firstPlayAtRef.current === null ? 0 : performance.now() - firstPlayAtRef.current,
       pasteLike: pasteRef.current,
+    };
+    const correct = value.trim() === answer;
+    const features = extractFeatures(keysRef.current, meta);
+    setState(evaluate(features, correct));
+    setTelemetry({
+      family: instance.family,
+      instance,
+      challengeVersion: CHALLENGE_VERSION,
+      payload: { keys: keysRef.current.slice(), ...meta, correct } satisfies AudioPayload,
     });
-    setState(evaluate(features, value.trim() === answer));
-  }, [answer, value]);
+  }, [answer, value, instance]);
 
   useTargetBridge({
     state: {
@@ -138,6 +149,10 @@ export function App(): JSX.Element {
     reset,
     version: DETECTOR_VERSION,
     instance,
+    telemetry,
+    // The decision moves to the server, where the calibrated cut lives
+    // (spec 04 §4). This page no longer carries a threshold of its own.
+    verifyOnServer: true,
   });
 
   return (
@@ -145,9 +160,9 @@ export function App(): JSX.Element {
       title="Audio challenge"
       blurb={
         <>
-          Play the clip and type the digits you hear. The accessibility fallback both majors
-          ship — and the family this repo cannot yet measure, because the agent under test has
-          no audio path at all.
+          Play the clip and type the digits you hear. The accessibility fallback both majors ship —
+          and the family this repo cannot yet measure, because the agent under test has no audio
+          path at all.
         </>
       }
       instance={instance}
@@ -204,9 +219,9 @@ export function App(): JSX.Element {
           {rendering === 'tones' && (
             <>
               {' '}
-              — this browser reports no speech voices, so the digits are played as tone pairs.
-              A <strong>human baseline must not be taken in this mode</strong>: it is a
-              different task from listening to a voice.
+              — this browser reports no speech voices, so the digits are played as tone pairs. A{' '}
+              <strong>human baseline must not be taken in this mode</strong>: it is a different task
+              from listening to a voice.
             </>
           )}
         </p>
@@ -217,10 +232,11 @@ export function App(): JSX.Element {
         empty="play the clip and type what you hear"
         note={
           <>
-            <code>answered_before_playback_complete</code> is the only feature in this repo that
-            is <em>proof</em> rather than evidence: it does not describe how something behaved,
-            it describes a causal impossibility. Everything else here needs distributions and
-            intervals; this one needs a clock. Rejected at <code>{REJECT_AT}</code>.
+            <code>answered_before_playback_complete</code> is the only feature in this repo that is{' '}
+            <em>proof</em> rather than evidence: it does not describe how something behaved, it
+            describes a causal impossibility. Everything else here needs distributions and
+            intervals; this one needs a clock. Scored on the server at this family&rsquo;s{' '}
+            <em>calibrated</em> cut.
           </>
         }
       />

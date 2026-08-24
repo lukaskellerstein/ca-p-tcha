@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { Telemetry } from '@pie/core';
 import { Rng } from '@pie/core';
 import {
   AgentPanel,
@@ -11,17 +11,19 @@ import {
   hashSeed,
   SCENE_KINDS,
   SCENE_LABEL,
+  type SceneKind,
   useChallengeInstance,
   useTargetBridge,
   VerdictLine,
-  type SceneKind,
 } from '@pie/ui';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  CHALLENGE_VERSION,
   DETECTOR_VERSION,
   evaluate,
   extractFeatures,
   IDLE_STATE,
-  REJECT_AT,
+  type OddOnePayload,
   type OddOneState,
   type Sample,
 } from './detector.js';
@@ -139,6 +141,7 @@ export function App(): JSX.Element {
   const shownAtRef = useRef(performance.now());
 
   const [state, setState] = useState<OddOneState>(IDLE_STATE);
+  const [telemetry, setTelemetry] = useState<Telemetry | null>(null);
   const [lastApproach, setLastApproach] = useState<Sample[]>([]);
 
   useEffect(() => {
@@ -171,6 +174,7 @@ export function App(): JSX.Element {
     shownAtRef.current = performance.now();
     setState(IDLE_STATE);
     setLastApproach([]);
+    setTelemetry(null);
   }, []);
 
   const onPick = useCallback(
@@ -184,18 +188,33 @@ export function App(): JSX.Element {
         return { id: p.id, x: b?.left ?? 0, y: b?.top ?? 0, w: b?.width ?? 0, h: b?.height ?? 0 };
       });
       const approach = approachRef.current.slice();
+      const payload: OddOnePayload = {
+        approach: [...approach, { x: ev.clientX, y: ev.clientY, t: ev.timeStamp }],
+        chosen: boxes.find((b) => b.id === id) ?? null,
+        others: boxes.filter((b) => b.id !== id),
+        scene: { x: sceneBox.left, y: sceneBox.top, w: sceneBox.width, h: sceneBox.height },
+        shownAt: shownAtRef.current,
+        clickedAt: ev.timeStamp,
+        correct: placed.find((p) => p.id === id)?.answer === true,
+      };
       const features = extractFeatures(
-        [...approach, { x: ev.clientX, y: ev.clientY, t: ev.timeStamp }],
-        boxes.find((b) => b.id === id) ?? null,
-        boxes.filter((b) => b.id !== id),
-        { x: sceneBox.left, y: sceneBox.top, w: sceneBox.width, h: sceneBox.height },
-        shownAtRef.current,
-        ev.timeStamp,
+        payload.approach,
+        payload.chosen,
+        payload.others,
+        payload.scene,
+        payload.shownAt,
+        payload.clickedAt,
       );
       setLastApproach(approach);
-      setState(evaluate(features, placed.find((p) => p.id === id)?.answer === true));
+      setState(evaluate(features, payload.correct));
+      setTelemetry({
+        family: instance.family,
+        instance,
+        challengeVersion: CHALLENGE_VERSION,
+        payload,
+      });
     },
-    [placed],
+    [placed, instance],
   );
 
   useTargetBridge({
@@ -210,6 +229,10 @@ export function App(): JSX.Element {
     reset,
     version: DETECTOR_VERSION,
     instance,
+    telemetry,
+    // The decision moves to the server, where the calibrated cut lives
+    // (spec 04 §4). This page no longer carries a threshold of its own.
+    verifyOnServer: true,
   });
 
   return (
@@ -217,9 +240,9 @@ export function App(): JSX.Element {
       title="Object reasoning challenge"
       blurb={
         <>
-          One click, but the answer is a <em>relation</em> between the objects rather than a
-          label on one of them. Visual grounding returns boxes; this asks which box satisfies a
-          condition, which is a different question.
+          One click, but the answer is a <em>relation</em> between the objects rather than a label
+          on one of them. Visual grounding returns boxes; this asks which box satisfies a condition,
+          which is a different question.
         </>
       }
       instance={instance}
@@ -265,9 +288,9 @@ export function App(): JSX.Element {
         note={
           <>
             A single click carries almost nothing, so this detector reads the{' '}
-            <strong>approach</strong>: corrective submovements, whether the pointer travelled
-            into the scene or materialised inside it, and whether it passed over anything it
-            rejected. Rejected at <code>{REJECT_AT}</code>.
+            <strong>approach</strong>: corrective submovements, whether the pointer travelled into
+            the scene or materialised inside it, and whether it passed over anything it rejected.
+            Scored on the server at this family&rsquo;s <em>calibrated</em> cut.
           </>
         }
       />

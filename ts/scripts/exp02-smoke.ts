@@ -24,6 +24,7 @@
 import { resolve } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { FAMILIES_WITHOUT_ORACLE } from '@pie/lab';
 
 const TARGET = process.env.PIE_TARGET ?? 'slider';
 const ARM = process.env.PIE_ARM ?? 'pie';
@@ -35,10 +36,23 @@ const prefix = PREFIX[ARM];
 if (!prefix)
   throw new Error(`PIE_ARM must be one of ${Object.keys(PREFIX).join(' | ')}, got "${ARM}"`);
 
+/**
+ * Every step kind `oracle_plan` can emit — `planStepJson` in the MCP server is
+ * the other half of this contract, and the two must be read together.
+ *
+ * `type` and `wait` arrived with spec 03 and this script did not learn them, so
+ * the pre-flight crashed outright on the five families whose plans use them
+ * (`text`, `quiz`, `honeypot`, `audio`, `cap`). A pre-flight that cannot run is
+ * worse than no pre-flight: those families went to the agent sweep unchecked,
+ * and every minute of inference they then burned was spent finding what this
+ * script exists to find for free.
+ */
 type PlanStep =
   | { kind: 'click'; at: { x: number; y: number }; hitBox?: Box }
   | { kind: 'drag'; from: { x: number; y: number }; to: { x: number; y: number }; grabBox?: Box }
-  | { kind: 'move'; to: { x: number; y: number }; toBox?: Box };
+  | { kind: 'move'; to: { x: number; y: number }; toBox?: Box }
+  | { kind: 'type'; into: { x: number; y: number }; text: string; intoBox?: Box }
+  | { kind: 'wait'; ms: number };
 type Box = { x: number; y: number; w: number; h: number };
 
 const client = new Client({ name: 'exp02-smoke', version: '0.1.0' });
@@ -67,8 +81,15 @@ async function call<T>(name: string, args: Record<string, unknown> = {}): Promis
   return JSON.parse(text) as T;
 }
 
-/** Turn one plan step into the action tool call for this arm. */
-function callFor(step: PlanStep): { tool: string; args: Record<string, unknown> } {
+/**
+ * Turn one plan step into the action tool call for this arm.
+ *
+ * `null` means "not a gesture". Only `wait` is one: it delivers no input and is
+ * never scored for fidelity, because it exists for time-gated challenges where
+ * the orchestrator simply sleeps. There is deliberately no tool for it — an
+ * agent decides when to act by perceiving, not by being told to pause.
+ */
+function callFor(step: PlanStep): { tool: string; args: Record<string, unknown> } | null {
   switch (step.kind) {
     case 'click':
       return { tool: `${prefix}_click`, args: { x: step.at.x, y: step.at.y, hitBox: step.hitBox } };
@@ -85,6 +106,13 @@ function callFor(step: PlanStep): { tool: string; args: Record<string, unknown> 
       };
     case 'move':
       return { tool: `${prefix}_move`, args: { x: step.to.x, y: step.to.y, toBox: step.toBox } };
+    case 'type':
+      return {
+        tool: `${prefix}_type`,
+        args: { x: step.into.x, y: step.into.y, text: step.text, intoBox: step.intoBox },
+      };
+    case 'wait':
+      return null;
   }
 }
 
@@ -101,8 +129,19 @@ await call('reset_target');
 const plan = await call<{ steps: PlanStep[] }>('oracle_plan');
 
 let outOfTolerance = 0;
+let gestures = 0;
 for (const [i, step] of plan.steps.entries()) {
-  const { tool, args } = callFor(step);
+  const invocation = callFor(step);
+  if (!invocation) {
+    // A `wait` step. Sleep for it, exactly as the orchestrator does: some
+    // challenges are time-gated, and submitting before the information has
+    // arrived is a wrong plan, not a caught robot.
+    await new Promise((r) => setTimeout(r, step.kind === 'wait' ? step.ms : 0));
+    console.log(`  ${String(i).padStart(2)} ${'wait'.padEnd(14)} ${step.kind === 'wait' ? step.ms : 0}ms`);
+    continue;
+  }
+  gestures++;
+  const { tool, args } = invocation;
   const f = await call<{
     peak_velocity_rel_error?: number;
     duration_rel_error?: number;
@@ -122,9 +161,12 @@ for (const [i, step] of plan.steps.entries()) {
   );
 }
 
-const verdict = await call<{ verdict: string; score: number | null; solved: boolean } | null>(
-  'read_verdict',
-);
+const verdict = await call<{
+  verdict: string;
+  score: number | null;
+  solved: boolean;
+  flagged?: boolean | null;
+} | null>('read_verdict');
 console.log(
   `\nverdict   ${verdict?.verdict ?? 'no bridge'}   solved ${verdict?.solved ?? false}` +
     `   score ${verdict?.score === null || verdict?.score === undefined ? '—' : verdict.score.toFixed(3)}`,
@@ -132,19 +174,42 @@ console.log(
 
 await client.close();
 
-// The smoke run drives the CORRECT plan, so an unresolved verdict means the
-// gesture never reached the page — the harness, not the challenge.
 const problems: string[] = [];
-if (verdict?.verdict === 'undetermined') {
-  problems.push('verdict never resolved: the oracle plan was delivered but the page did not react');
-}
+const notes: string[] = [];
+
 if (outOfTolerance > 0) {
-  problems.push(
-    `${outOfTolerance} of ${plan.steps.length} gestures were delivered out of tolerance`,
-  );
+  problems.push(`${outOfTolerance} of ${gestures} gestures were delivered out of tolerance`);
 }
-if (ARM === 'pie' && verdict?.solved === false && verdict?.verdict === 'fail') {
+
+// Whether the plan this script drove is the CORRECT answer decides what the
+// verdict is allowed to prove. Four families have no oracle at all, and
+// asserting one against them reported a permanent failure that reads exactly
+// like a broken delivery path — the failure this script exists to find.
+if (FAMILIES_WITHOUT_ORACLE.has(TARGET)) {
+  notes.push(
+    `${TARGET} has no oracle plan: the answer lives in GoCaptcha's own server cache, ` +
+      'so this plan is a guess and its verdict is luck. Delivery fidelity above is the whole check.',
+  );
+} else if (verdict?.verdict === 'undetermined') {
+  // `undetermined` has two causes and they need different people to fix them.
+  // A detector that abstained is the calibration layer working: it means no cut
+  // could be placed at the target FPR, and inventing one would be worse. Only a
+  // verdict with no score behind it is evidence the gesture never landed.
+  if (verdict.score !== null && verdict.score !== undefined) {
+    notes.push(
+      `the detector scored ${verdict.score.toFixed(3)} but abstained — no calibrated cut for ` +
+        `${TARGET}. Check data/operating-points/ for a null cut_at_fpr (a degenerate reference).`,
+    );
+  } else {
+    problems.push(
+      'verdict never resolved and no score was produced: the plan was delivered but the page did not react',
+    );
+  }
+} else if (ARM === 'pie' && verdict?.solved === false && verdict?.verdict === 'fail') {
   problems.push('the correct plan was rejected by the detector under PIE delivery');
+}
+if (notes.length > 0) {
+  console.log(`\nnote:\n  - ${notes.join('\n  - ')}`);
 }
 if (problems.length > 0) {
   console.error(`\nSMOKE FAILED:\n  - ${problems.join('\n  - ')}`);

@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "ca-p-tcha \u2014 measuring whether current CAPTCHAs still separate humans from AI agents, and which behavioural features give an agent away.",
+  "description": "ca-p-tcha — measuring whether current CAPTCHAs still separate humans from AI agents, and which behavioural features give an agent away.",
   "engines": {
     "node": ">=20"
   },
@@ -37,15 +37,20 @@
     "bootstrap": "tsx scripts/bootstrap-profile.ts",
     "fit": "tsx scripts/fit-profile.ts",
     "calibrate": "tsx scripts/calibrate-profile.ts",
-    "lab": "tsx scripts/run-lab.ts",
-    "coverage": "tsx scripts/run-coverage.ts",
+    "calibrate:detectors": "npm run build:apps && tsx scripts/calibrate-detectors.ts",
+    "lab": "npm run build:apps && tsx scripts/run-lab.ts",
+    "coverage": "npm run build:apps && tsx scripts/run-coverage.ts",
     "browser": "tsx scripts/launch-browser.ts",
     "exp02:smoke": "tsx scripts/exp02-smoke.ts",
+    "exp02:landing": "tsx scripts/probe-landing.ts",
     "exp02:report": "tsx scripts/report-exp02.ts"
   },
   "dependencies": {
+    "@cap.js/server": "4.0.5",
+    "@cap.js/widget": "0.1.57",
     "@pie/core": "*",
-    "@pie/lab": "*"
+    "@pie/lab": "*",
+    "go-captcha-react": "1.0.5"
   },
   "devDependencies": {
     "@eslint/js": "^9.17.0",

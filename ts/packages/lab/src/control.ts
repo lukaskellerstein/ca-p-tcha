@@ -16,28 +16,23 @@
  * server in front of it.
  */
 
-import { chromium, type Browser, type Page } from 'playwright';
-import { keyRecorderSource, recorderSource } from '@pie/core';
 import type { CalibratedProfile, Point, Sample, TypingProfile } from '@pie/core';
-import { linearConstantVelocity } from './baselines.js';
+import { keyRecorderSource, recorderSource } from '@pie/core';
+import { type Browser, chromium, type Page } from 'playwright';
 import { createAdapter, type Verdict } from './adapter.js';
-import { executePlan, type DeliveryFidelity } from './runner.js';
+import { ARMS, type Arm, applyArm, isArm } from './arms.js';
 import { PIEDriver } from './driver.js';
 import { DEFAULT_CDP_ENDPOINT, DEFAULT_TARGET_URL } from './ports.js';
+import { type DeliveryFidelity, executePlan } from './runner.js';
 
 /**
- * The three delivery arms, matching `py/tools.py` exactly.
- *
- * `pie` is the measurement; the other two are controls, and `robotic-line` is
- * the one that must be flagged — a pipeline that cannot catch a straight line at
- * constant velocity says nothing reassuring when it fails to flag anything else.
+ * The arms now live in `./arms.ts` (spec 04 §3.2) so that `runner.ts` can reach
+ * them too — the calibration run needs the stand-in arm inside `runTrials`, and
+ * `control.ts` already imports `runner.ts`, so defining them here would make the
+ * import graph a cycle. Re-exported because `@pie/mcp`, `scripts/serve.ts` and
+ * `py/tools.py`'s TypeScript counterpart all import them from this module.
  */
-export const ARMS = ['pie', 'robotic-line', 'robotic-pw'] as const;
-export type Arm = (typeof ARMS)[number];
-
-export function isArm(value: unknown): value is Arm {
-  return typeof value === 'string' && (ARMS as readonly string[]).includes(value);
-}
+export { ARMS, type Arm, isArm };
 
 declare global {
   interface Window {
@@ -292,12 +287,16 @@ function driverFor(
   seed: string,
   typing?: TypingProfile,
 ): PIEDriver {
-  if (arm === 'pie') return new PIEDriver(profile, { cdp: true, seed, typing });
-  // `robotic-line` reuses the driver so the *coordinates* are identical to the
-  // pie arm's and only the path between them changes. Anything else would
-  // confound the control with a different aim point.
-  const driver = new PIEDriver(profile, { cdp: true, naive: true, seed, typing });
-  driver.makeGesture = (from: Point, to: Point, s: string) => linearConstantVelocity(from, to, s);
+  // Every arm reuses the driver so the *coordinates* are identical to the pie
+  // arm's and only the path between them changes. Anything else would confound
+  // the comparison with a different aim point.
+  const driver = new PIEDriver(profile, {
+    cdp: true,
+    naive: arm === 'robotic-line' || arm === 'robotic-pw',
+    seed,
+    typing,
+  });
+  applyArm(driver, arm);
   return driver;
 }
 

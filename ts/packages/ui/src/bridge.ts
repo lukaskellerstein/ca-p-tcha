@@ -15,7 +15,8 @@
  *   solved     the challenge's own bottom line, usually answered && !flagged
  */
 
-import { useEffect } from 'react';
+import type { Telemetry } from '@pie/core';
+import { useEffect, useMemo, useState } from 'react';
 import type { ChallengeInstance } from './instance.js';
 
 export type TargetState = {
@@ -29,10 +30,40 @@ export type TargetState = {
 
 export type TargetBridge = {
   getState(): TargetState & { reached?: boolean };
+  /**
+   * What the page observed on this attempt, in the family's own shape
+   * (spec 04 §4.2).
+   *
+   * `null` before an attempt has resolved. The harness persists it per trial so
+   * that a flagged trial can be re-scored against a later detector version
+   * without re-running the browser, and so that spec 04 Phase 2's parity test
+   * has a corpus to replay — the check that moving scoring to the server moved
+   * no number.
+   */
+  getTelemetry(): Telemetry | null;
   reset(): void;
   ready: boolean;
   version: string;
   instance: ChallengeInstance;
+  /**
+   * Who decided (spec 04 §7).
+   *
+   * An owned detector's flag rate and a third party's are different kinds of
+   * number — one is "our feature set fired", the other is "a system we did not
+   * write said no" — and a table that pools them has destroyed the distinction
+   * the whole experiment was built to make. Defaults to `client`, which is what
+   * every spec 03 family still is.
+   */
+  verdictSource: 'client' | 'server' | 'thirdparty-local' | 'vendor';
+  /**
+   * True while a server verdict is in flight (spec 04 §4).
+   *
+   * The harness must wait for this to clear before reading. Without it the
+   * runner's fixed 120 ms pause is a guess about network timing, and a trial
+   * that read too early would record `undetermined` — a silent data loss that
+   * looks exactly like a challenge that never resolved.
+   */
+  pending: boolean;
 };
 
 /**
@@ -60,15 +91,96 @@ export function useTargetBridge(args: {
   reset: () => void;
   version: string;
   instance: ChallengeInstance;
+  /** What the page observed, for the harness to persist (spec 04 §4.2). */
+  telemetry?: Telemetry | null;
+  /** Who decided. Defaults to `client` — what every spec 03 family is. */
+  verdictSource?: TargetBridge['verdictSource'];
+  /**
+   * Send the telemetry to `/api/challenge/verify` and publish the server's
+   * verdict instead of the page's own (spec 04 §4).
+   *
+   * This is what moves the decision to where a deployed CAPTCHA puts it, and it
+   * is where the *calibrated* cut is applied — the page has no threshold of its
+   * own any more. Opt-in per family so the migration is visible in a diff
+   * rather than happening to eleven pages at once.
+   */
+  verifyOnServer?: boolean;
 }): void {
-  const { state, reset, version, instance } = args;
+  const {
+    state,
+    reset,
+    version,
+    instance,
+    telemetry = null,
+    verdictSource = 'client',
+    verifyOnServer = false,
+  } = args;
+
+  const [server, setServer] = useState<{
+    flagged: boolean | null;
+    flaggedLegacy: boolean | null;
+  } | null>(null);
+  const [pending, setPending] = useState(false);
+
+  useEffect(() => {
+    if (!verifyOnServer) return;
+    if (!telemetry) {
+      setServer(null);
+      return;
+    }
+    let alive = true;
+    setPending(true);
+    fetch('/api/challenge/verify', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(telemetry),
+    })
+      .then((r) => r.json())
+      .then((j) => {
+        if (alive)
+          setServer({ flagged: j.flagged ?? null, flaggedLegacy: j.flaggedLegacy ?? null });
+      })
+      .catch(() => {
+        // A verdict we could not obtain is NOT a pass. Leaving it null keeps
+        // the page `undetermined`, which the harness records as such.
+        if (alive) setServer(null);
+      })
+      .finally(() => {
+        if (alive) setPending(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [verifyOnServer, telemetry]);
+
+  // The server's verdict replaces the page's, and `solved` / `verdict` are
+  // recomputed from it using spec 03 §3.2's convention.
+  // Memoised: without it this is a fresh object on every render, so the publish
+  // effect below re-runs every render and republishes the whole bridge.
+  const effective: TargetState = useMemo(() => {
+    if (verifyOnServer && server?.flagged !== null && server?.flagged !== undefined) {
+      return {
+        ...state,
+        flagged: server.flagged,
+        solved: state.answered && !server.flagged,
+        verdict: !state.answered ? 'fail' : server.flagged ? 'fail' : 'pass',
+      } satisfies TargetState;
+    }
+    // Verification asked for but not yet returned: `undetermined`, never a pass.
+    if (verifyOnServer && telemetry) return { ...state, verdict: 'undetermined' } as TargetState;
+    return state;
+  }, [state, server, verifyOnServer, telemetry]);
+
   useEffect(() => {
     (window as WindowWithTarget).__pie_target = {
-      getState: () => ({ ...state, reached: state.answered }),
+      getState: () => ({ ...effective, reached: effective.answered }),
+      getTelemetry: () => telemetry,
       reset,
       ready: true,
       version,
       instance,
+      verdictSource: verifyOnServer ? 'server' : verdictSource,
+      pending,
     };
-  }, [state, reset, version, instance]);
+  }, [effective, reset, version, instance, telemetry, verdictSource, verifyOnServer, pending]);
 }

@@ -143,6 +143,17 @@ description: Project configuration — research question, architecture, paths, d
     boxes out, on `:8500`). Its own heavy `uv` env (torch etc.), separate from the
     agent's. `weights/` (~1GB) and its `.venv/` are gitignored; the agent reaches
     it over HTTP, like LiteLLM. Run: `cd py/omniparser && uv sync && uv run server.py`
+  - `services/` → **third-party CAPTCHAs we did not write**, run as standalone
+    services and measured against (spec 04 §5). Same shape as `py/omniparser/`:
+    upstream software, own runtime, reached over HTTP, nothing committed.
+    `services/gocaptcha/` is GoCaptcha 1.0.5 (Apache-2.0) on **:4720**, started
+    by `services/gocaptcha/start.sh` and pinned by image digest. Its assets come
+    from `go-captcha-assets`, which carries **no declared licence**, so they stay
+    in the container. **None of the self-hostable third-party CAPTCHAs does
+    behavioural detection** — GoCaptcha's every mode is a geometry compare and
+    Cap is proof-of-work — so they anchor the *answer* axis, never the
+    behavioural one; that is what spec 04 §6's vendor tier exists to reach, and
+    it is gated on Lukas naming a vendor in writing
   - `data/profiles/` → committed fitted profiles: the calibrated pointer profile
     (`ref-synthetic-0001.calibrated.json`) and, since spec 03, the keystroke one
     (`ref-synthetic-typing-0001.json`). A `TypingProfile` is its own schema, not
@@ -155,12 +166,40 @@ description: Project configuration — research question, architecture, paths, d
     headline rates and the provenance behind them. SQLite so runs can be
     compared across detector versions and targets; the CSV is regenerated on
     every write because a binary file has no readable diff, and both are
-    committed. Written by `cd py && uv run python record_run.py <run_id>` —
-    **deliberately, never automatically**, so pilots and setup failures stay in
-    `reports/` where they happened. Python owns it (`sqlite3` is stdlib); the TS
-    side does not read it, because `node:sqlite` needs Node ≥ 22.5 and this repo
-    promises ≥ 20. **No number reaches `docs/thesis/` unless a row here produced
-    it.**
+    committed. Written by `cd py && uv run python record_run.py <run_id>` for an
+    agent run, and `uv run python record_coverage.py --record` for a coverage
+    sweep — **deliberately, never automatically**, so pilots and setup failures
+    stay in `reports/` where they happened. Python owns it (`sqlite3` is
+    stdlib); the TS side does not read it, because `node:sqlite` needs Node ≥
+    22.5 and this repo promises ≥ 20. **No number reaches `docs/thesis/` unless a
+    row here produced it.**
+    - A **sweep lands one row per (family, arm) cell**, not one row per sweep:
+      each cell has its own N and its own interval, and pooling them would
+      destroy the comparison against Experiment 03's matrix. Its rows carry
+      `plan_source = 'oracle'`, and `warnings_for` then says on every quote that
+      `solved` is a **delivery ceiling, not an agent solve rate** — perception
+      was bypassed, so the plan was correct before the motion started. That
+      caveat is mechanical because `1.00 solved` across eleven families is the
+      most quotable wrong number this project could produce.
+    - `model_alias` and `temperature` are **nullable**, and NULL is what a
+      model-free run writes. `0.0` would read as "sampled deterministically"
+      rather than "nothing sampled anything", and a reader cannot tell those
+      apart. `connect()` migrates an older ledger in place; existing rows keep
+      their values.
+    - `extra` (JSON) holds the per-run-kind provenance spec 04 §8.6 requires —
+      the operating point and cut, the reference population behind the 5% FPR,
+      `verdict_source`, the pinned `thirdparty_version`, and the mechanical
+      `void` / `flag_is_degenerate` labels. It exists so `attribution` can go on
+      meaning failure attribution alone.
+  - `data/operating-points/<family>.<detector_version>.json` → **committed**
+    calibration: the score cut that puts each detector at a common 5% false
+    positive rate against the reference population (spec 04 §3). Written by
+    `cd ts && npx tsx scripts/calibrate-detectors.ts`. Committed because a flag
+    rate is meaningless without the cut that produced it, and the cut has to
+    survive a clean checkout for any number quoting it to be defensible. The
+    file names the reference population and its `synthetic-fixture` status, so a
+    rate can never be quoted without the fiction it was measured against being
+    visible.
   - `reports/` → **gitignored** lab output (`report.html`, `trials.json`,
     `exp02/trials-*.json`, `exp02/report.html`, and `exp02/traces/<run_id>.jsonl`
     — the delivered gestures the exp02 discriminator scores. Raw motion, so it
@@ -171,6 +210,12 @@ description: Project configuration — research question, architecture, paths, d
     — all nine new targets, the keystroke model and the arc-constrained drag.
     The agent cells of its matrix are not measured yet: that needs the local VLM
     (§6.2), and `npm run coverage` measures the model-free oracle cells)
+  - `docs/testing.md` → **how to run every test layer**, and the one to read
+    before any run that costs more than a minute: what each layer needs running
+    first, the four nested time limits on a sweep (`--liveness`,
+    `--trial-budget`, `--family-cap`, `--sweep-budget`), which runs are quotable
+    as a rate and which are not, and the two verdict states — a detector that
+    abstained, and a family with no oracle — that read as breakage and are not
   - `docs/thesis/` → the scientific document. **Does not exist yet**; the commit
     that creates it adds its layout to this list at the same time
 - **Build** (from `ts/`): `npm run build:apps` (vite, per workspace)

@@ -9,10 +9,13 @@
  * Anything that needs the filesystem, a browser driver or ajv lives in
  * @pie/lab, which is deliberately not importable from an app.
  */
-export * from './types.js';
-export * from './kinematics/index.js';
-export * from './engine/index.js';
+
 export * from './capture/index.js';
+export * from './engine/index.js';
 export * from './fit/index.js';
-export * from './typing/index.js';
+export * from './kinematics/index.js';
 export * from './plot/index.js';
+export * from './signals.js';
+export * from './telemetry.js';
+export * from './types.js';
+export * from './typing/index.js';

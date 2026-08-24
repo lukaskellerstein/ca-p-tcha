@@ -7,8 +7,32 @@
  * work it justifies cannot be said to have been verified by anything.
  */
 
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { evaluate, extractFeatures, REJECT_AT, type AngleSample } from './detector.js';
+import { type AngleSample, evaluate, extractFeatures } from './detector.js';
+
+/**
+ * The cut this family is actually judged at (spec 04 §3.4).
+ *
+ * Read from the committed operating point, not from a constant in the source:
+ * since spec 04 §4 the page reaches no verdict of its own, and a test pinning
+ * the negative control against a different number from the one the server
+ * applies is not testing the detector that runs.
+ */
+const CUT = (() => {
+  const op = JSON.parse(
+    readFileSync(
+      resolve(import.meta.dirname, '../../../../data/operating-points/rotate.rotate-1.json'),
+      'utf8',
+    ),
+  );
+  const c = op.rungs?.standard?.cut_at_fpr?.[op.primary_fpr.toFixed(2)];
+  if (typeof c !== 'number') {
+    throw new Error('rotate has no calibrated cut — run `npm run calibrate:detectors`');
+  }
+  return c;
+})();
 
 const R = 100;
 
@@ -70,8 +94,10 @@ describe('rotate detector', () => {
 
     // The pointer has to leave the ring to cut the chord; that is the whole tell.
     expect(f?.radial_deviation).toBeGreaterThan(0.12);
-    expect(state.flagged).toBe(true);
-    expect(state.score).toBeGreaterThanOrEqual(REJECT_AT);
+    // The page reaches no verdict since spec 04 §4 — the score against the
+    // calibrated cut is what the detector actually produces.
+    expect(state.score ?? 0).toBeGreaterThanOrEqual(CUT);
+    expect(state.score).toBeGreaterThanOrEqual(CUT);
 
     const fired = state.rules.filter((r) => r.penalty > 0.5).map((r) => r.name);
     expect(fired).toContain('radial_deviation');
@@ -84,7 +110,7 @@ describe('rotate detector', () => {
 
     expect(f?.radial_deviation).toBeLessThan(0.06);
     expect(f?.angular_reversals).toBeGreaterThanOrEqual(1);
-    expect(state.score).toBeLessThan(REJECT_AT);
+    expect(state.score).toBeLessThan(CUT);
     expect(state.solved).toBe(true);
   });
 

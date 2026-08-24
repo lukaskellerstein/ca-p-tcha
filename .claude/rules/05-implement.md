@@ -71,6 +71,34 @@ instruments (`capture-studio`, `profile-explorer`).
 `tsx` entrypoints wired to npm scripts. Thin — argument parsing and file I/O.
 Logic belongs in `packages/lab`, where it can be tested without a shell.
 
+## `services/`
+
+Third-party CAPTCHAs this repository **measures against**, run as standalone
+services and reached over HTTP. The precedent is `py/omniparser/`: upstream
+software with its own runtime, its own heavy artefacts, and no import
+relationship to `ts/` or `py/`.
+
+- **Nothing upstream is committed.** No vendored source, no images, no fonts.
+  GoCaptcha's asset pack carries **no declared licence**, so it stays inside its
+  container. Spec 03 §0's ban on third-party imagery in this repository is
+  unweakened by anything here.
+- **Pinned by digest, never by tag.** A tag is mutable, and a run record naming
+  a version cannot prove which build it measured.
+- **Zero egress at run time.** These are self-hosted, which is what keeps them
+  in the same authorisation tier as the local replicas
+  ([`13-research-ethics.md`](13-research-ethics.md)). Vendor-*hosted* CAPTCHAs
+  are a different tier and need Lukas' per-vendor authorisation in writing.
+- **A third-party target has no detector of ours**, so it is exempt from the
+  one-detector-per-challenge rules and is listed in `THIRD_PARTY` in
+  `challenge-contract.spec.ts`. Its rows carry
+  `verdictSource: 'thirdparty-local'` and `features: null` — they publish a
+  decision, not a feature vector.
+- **Say what it judges.** `CHALLENGE_SIGNALS` in `@pie/core` records whether a
+  family's verdict rests on behaviour, the answer, the environment or CPU cost,
+  and the index and every challenge page render it. Two challenges can look
+  identical and measure completely different things: `/puzzle` scores how the
+  pointer moved, `/gc-slide` scores only where the piece was dropped.
+
 ## `data/` and `reports/`
 
 - `data/profiles/` — committed fitted profiles. Aggregate statistics, which is

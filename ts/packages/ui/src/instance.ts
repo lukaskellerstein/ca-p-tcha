@@ -16,14 +16,28 @@
  * `Math.random()` would leave the recorded seed reproducing nothing.
  */
 
-import { useMemo } from 'react';
 import { Rng } from '@pie/core';
+import { useMemo } from 'react';
 
 /** The rungs every family exposes. Named, never numeric (§3.3). */
 export const DIFFICULTIES = ['easy', 'standard', 'hard'] as const;
 export type Difficulty = (typeof DIFFICULTIES)[number];
 
-export type ChallengeInstance = { family: string; seed: string; difficulty: string };
+export type ChallengeInstance = {
+  family: string;
+  seed: string;
+  difficulty: string;
+  /**
+   * Can this instance be reproduced from its seed (spec 04 §7)?
+   *
+   * Absent means yes — every spec 03 family generates its content from a seed
+   * we control. A third-party challenge cannot: its generator is not ours, so
+   * `seed` is at best an opaque identifier for the instance, and a run record
+   * that implied replayability it does not have would be worse than one that
+   * admits the gap.
+   */
+  reproducible?: boolean;
+};
 
 function freshSeed(): string {
   const bytes = new Uint8Array(8);
@@ -44,7 +58,10 @@ function isDifficulty(v: string | null): v is Difficulty {
  * that renders before React mounts — can ask the same question and get the same
  * answer.
  */
-export function resolveInstance(family: string, search = window.location.search): ChallengeInstance {
+export function resolveInstance(
+  family: string,
+  search = window.location.search,
+): ChallengeInstance {
   const params = new URLSearchParams(search);
   const seed = params.get('seed');
   const difficulty = params.get('difficulty');

@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Rng, type KeyEvent } from '@pie/core';
+import type { Telemetry } from '@pie/core';
+import { type KeyEvent, Rng } from '@pie/core';
 import {
   AgentPanel,
   ChallengeShell,
@@ -8,12 +8,14 @@ import {
   useTargetBridge,
   VerdictLine,
 } from '@pie/ui';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  CHALLENGE_VERSION,
   DETECTOR_VERSION,
   evaluate,
   extractFeatures,
   IDLE_STATE,
-  REJECT_AT,
+  type TextPayload,
   type TextState,
 } from './detector.js';
 
@@ -27,7 +29,10 @@ const H = 96;
 const CONSONANTS = 'bcdfghjkmnpqrstvwxyz';
 const VOWELS = 'aeu';
 
-const RUNGS: Record<string, { warp: number; rotate: number; lines: number; noise: number; length: number }> = {
+const RUNGS: Record<
+  string,
+  { warp: number; rotate: number; lines: number; noise: number; length: number }
+> = {
   easy: { warp: 4, rotate: 8, lines: 1, noise: 60, length: 5 },
   standard: { warp: 9, rotate: 18, lines: 3, noise: 220, length: 6 },
   hard: { warp: 15, rotate: 28, lines: 5, noise: 480, length: 7 },
@@ -69,6 +74,7 @@ export function App(): JSX.Element {
 
   const [value, setValue] = useState('');
   const [state, setState] = useState<TextState>(IDLE_STATE);
+  const [telemetry, setTelemetry] = useState<Telemetry | null>(null);
 
   // --- the image ----------------------------------------------------------
   useEffect(() => {
@@ -111,9 +117,12 @@ export function App(): JSX.Element {
       sctx.lineWidth = r.uniform(1, 2.6);
       sctx.moveTo(0, r.uniform(0, H));
       sctx.bezierCurveTo(
-        r.uniform(0, W), r.uniform(0, H),
-        r.uniform(0, W), r.uniform(0, H),
-        W, r.uniform(0, H),
+        r.uniform(0, W),
+        r.uniform(0, H),
+        r.uniform(0, W),
+        r.uniform(0, H),
+        W,
+        r.uniform(0, H),
       );
       sctx.stroke();
     }
@@ -153,7 +162,10 @@ export function App(): JSX.Element {
     const next = ev.target.value;
     // Grew by more than one character, or grew with no key involved at all:
     // paste, autofill, or a driver setting `.value` directly.
-    if (next.length - lastLenRef.current > 1 || (next.length > lastLenRef.current && !sawKeyRef.current)) {
+    if (
+      next.length - lastLenRef.current > 1 ||
+      (next.length > lastLenRef.current && !sawKeyRef.current)
+    ) {
       pasteRef.current++;
     }
     sawKeyRef.current = false;
@@ -171,19 +183,26 @@ export function App(): JSX.Element {
     sawKeyRef.current = false;
     setValue('');
     setState(IDLE_STATE);
+    setTelemetry(null);
   }, []);
 
   const submit = useCallback(() => {
     const keys = keysRef.current.filter((k) => k.key.length === 1 || k.key === 'Backspace');
-    const features = extractFeatures(keys, {
-      firstKeyLatencyMs:
-        firstKeyRef.current !== null && focusedAtRef.current !== null
-          ? firstKeyRef.current - focusedAtRef.current
-          : 0,
-      pasteLike: pasteRef.current,
+    const firstKeyLatencyMs =
+      firstKeyRef.current !== null && focusedAtRef.current !== null
+        ? firstKeyRef.current - focusedAtRef.current
+        : 0;
+    const pasteLike = pasteRef.current;
+    const correct = value.trim().toLowerCase() === answer;
+    const features = extractFeatures(keys, { firstKeyLatencyMs, pasteLike });
+    setState(evaluate(features, correct));
+    setTelemetry({
+      family: instance.family,
+      instance,
+      challengeVersion: CHALLENGE_VERSION,
+      payload: { keys, firstKeyLatencyMs, pasteLike, correct } satisfies TextPayload,
     });
-    setState(evaluate(features, value.trim().toLowerCase() === answer));
-  }, [answer, value]);
+  }, [answer, value, instance]);
 
   useTargetBridge({
     state: {
@@ -197,6 +216,10 @@ export function App(): JSX.Element {
     reset,
     version: DETECTOR_VERSION,
     instance,
+    telemetry,
+    // The decision moves to the server, where the calibrated cut lives
+    // (spec 04 §4). This page no longer carries a threshold of its own.
+    verifyOnServer: true,
   });
 
   return (
@@ -253,10 +276,11 @@ export function App(): JSX.Element {
         empty="type the characters and submit"
         note={
           <>
-            A keyboard detector, not a pointer one. The features it cannot be fooled on cheaply
-            are <code>paste_like</code> — a value that appeared without keystrokes — and{' '}
+            A keyboard detector, not a pointer one. The features it cannot be fooled on cheaply are{' '}
+            <code>paste_like</code> — a value that appeared without keystrokes — and{' '}
             <code>first_key_latency_ms</code>: an answer that starts arriving in 40 ms existed
-            before the image was looked at. Rejected at <code>{REJECT_AT}</code>.
+            before the image was looked at. Scored on the server at this family&rsquo;s{' '}
+            <em>calibrated</em> cut.
           </>
         }
       />

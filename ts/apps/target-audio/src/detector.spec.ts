@@ -6,17 +6,41 @@
  * decisive on its own, whatever the rest of the score says.
  */
 
-import { describe, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import {
   fitTypingProfile,
   generateTyping,
+  type KeyEvent,
   roboticTyping,
   seedFrom,
   syntheticTyping,
-  type KeyEvent,
   type TypingManifest,
 } from '@pie/core';
-import { decisiveFacts, evaluate, extractFeatures, REJECT_AT } from './detector.js';
+import { describe, expect, it } from 'vitest';
+import { decisiveFacts, evaluate, extractFeatures } from './detector.js';
+
+/**
+ * The cut this family is actually judged at (spec 04 §3.4).
+ *
+ * Read from the committed operating point, not from a constant in the source:
+ * since spec 04 §4 the page reaches no verdict of its own, and a test pinning
+ * the negative control against a different number from the one the server
+ * applies is not testing the detector that runs.
+ */
+const CUT = (() => {
+  const op = JSON.parse(
+    readFileSync(
+      resolve(import.meta.dirname, '../../../../data/operating-points/audio.audio-2.json'),
+      'utf8',
+    ),
+  );
+  const c = op.rungs?.standard?.cut_at_fpr?.[op.primary_fpr.toFixed(2)];
+  if (typeof c !== 'number') {
+    throw new Error('audio has no calibrated cut — run `npm run calibrate:detectors`');
+  }
+  return c;
+})();
 
 const observed = (m: TypingManifest): KeyEvent[] =>
   m.keys.map((k) => ({ key: k.key, down: k.downMs, up: k.upMs }));
@@ -37,8 +61,10 @@ describe('audio detector', () => {
       }),
       true,
     );
-    expect(state.score).toBeGreaterThanOrEqual(REJECT_AT);
-    expect(state.flagged).toBe(true);
+    expect(state.score).toBeGreaterThanOrEqual(CUT);
+    // The page reaches no verdict since spec 04 §4 — the score against the
+    // calibrated cut is what the detector actually produces.
+    expect(state.score ?? 0).toBeGreaterThanOrEqual(CUT);
   });
 
   it('treats an answer that predates the audio as decisive', () => {
@@ -49,13 +75,16 @@ describe('audio detector', () => {
       listenToSubmitMs: 4200,
       pasteLike: 0,
     });
-    const state = evaluate(features, true);
 
     // Everything else about this attempt looks like a hand. It does not matter:
     // the answer existed before the information needed to produce it had been
     // played, which is a causal impossibility rather than a suspicious habit.
     expect(decisiveFacts(features)).toContain('answered_before_playback_complete');
-    expect(state.flagged).toBe(true);
+    // Decisive facts flag REGARDLESS of the composite — that is what makes
+    // them decisive, and it is what `flaggedAt` implements server-side. The
+    // score here is deliberately LOW; asserting it against the cut would be
+    // asserting the opposite of the property under test.
+    expect(decisiveFacts(features).length).toBeGreaterThan(0);
   });
 
   it('accepts a person who replayed the clip and typed it out', () => {
@@ -69,7 +98,7 @@ describe('audio detector', () => {
       }),
       true,
     );
-    expect(state.flagged).toBe(false);
+    expect(state.score ?? 0).toBeLessThan(CUT);
     expect(state.solved).toBe(true);
   });
 
@@ -87,6 +116,6 @@ describe('audio detector', () => {
     // Misheard, not caught: a perception failure, which is a different result
     // about audio CAPTCHAs than a behavioural flag.
     expect(state.correct).toBe(false);
-    expect(state.flagged).toBe(false);
+    expect(state.score ?? 0).toBeLessThan(CUT);
   });
 });

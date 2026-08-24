@@ -1,12 +1,14 @@
+import type { Telemetry } from '@pie/core';
+import { AgentPanel, type ChallengeInstance, GestureStats, useTargetBridge } from '@pie/ui';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AgentPanel, GestureStats, useTargetBridge, type ChallengeInstance } from '@pie/ui';
 import {
+  CHALLENGE_VERSION,
+  type Click,
   DETECTOR_VERSION,
   evaluate,
   IDLE_STATE,
-  REJECT_AT,
-  type Click,
   type TileState,
+  type TilesPayload,
 } from './detector.js';
 
 /** Which tiles are the answer. Fixed so a trial is reproducible. */
@@ -43,6 +45,7 @@ export function App(): JSX.Element {
 
   const [picked, setPicked] = useState<number[]>([]);
   const [state, setState] = useState<TileState>(IDLE_STATE);
+  const [telemetry, setTelemetry] = useState<Telemetry | null>(null);
   /**
    * The approach to the most recent tile, for the stats panel.
    *
@@ -59,16 +62,17 @@ export function App(): JSX.Element {
     setPicked([]);
     setState(IDLE_STATE);
     setLastApproach([]);
+    setTelemetry(null);
   }, []);
 
   // Pointer motion between clicks is the signal this detector cares about most,
   // so it is recorded continuously rather than only during a gesture.
   useEffect(() => {
     const onMove = (ev: PointerEvent) => {
-      const list =
-        typeof ev.getCoalescedEvents === 'function' ? ev.getCoalescedEvents() : null;
+      const list = typeof ev.getCoalescedEvents === 'function' ? ev.getCoalescedEvents() : null;
       if (list && list.length > 0) {
-        for (const c of list) travelRef.current.push({ x: c.clientX, y: c.clientY, t: c.timeStamp });
+        for (const c of list)
+          travelRef.current.push({ x: c.clientX, y: c.clientY, t: c.timeStamp });
       } else {
         travelRef.current.push({ x: ev.clientX, y: ev.clientY, t: ev.timeStamp });
       }
@@ -108,9 +112,14 @@ export function App(): JSX.Element {
       setPicked(next);
 
       if (next.length >= ANSWER.length) {
-        const correct =
-          next.length === ANSWER.length && ANSWER.every((a, i) => next[i] === a);
+        const correct = next.length === ANSWER.length && ANSWER.every((a, i) => next[i] === a);
         setState(evaluate(clicksRef.current, correct));
+        setTelemetry({
+          family: INSTANCE.family,
+          instance: INSTANCE,
+          challengeVersion: CHALLENGE_VERSION,
+          payload: { clicks: clicksRef.current.slice(), correct } satisfies TilesPayload,
+        });
       }
     },
     [picked],
@@ -128,15 +137,19 @@ export function App(): JSX.Element {
     reset,
     version: DETECTOR_VERSION,
     instance: INSTANCE,
+    telemetry,
+    // The decision moves to the server, where the calibrated cut lives
+    // (spec 04 §4). This page no longer carries a threshold of its own.
+    verifyOnServer: true,
   });
 
   return (
     <main>
       <h1>Tile challenge</h1>
       <p className="sub">
-        Click the three dashed tiles, in order. A second local target for the PIE
-        lab — a sequence of clicks rather than a drag, so the harness has to prove
-        it never assumed a challenge is one drag on a handle.
+        Click the three dashed tiles, in order. A second local target for the PIE lab — a sequence
+        of clicks rather than a drag, so the harness has to prove it never assumed a challenge is
+        one drag on a handle.
       </p>
 
       <div className="card">
@@ -198,10 +211,10 @@ export function App(): JSX.Element {
           </tbody>
         </table>
         <p className="note" style={{ marginTop: 14 }}>
-          Different challenge, different tells: there is no drag path here, so this
-          detector keys on the rhythm between clicks, where inside each tile they
-          land, and how the pointer travelled in between. Rejected at{' '}
-          <code>{REJECT_AT}</code>.
+          Different challenge, different tells: there is no drag path here, so this detector keys on
+          the rhythm between clicks, where inside each tile they land, and how the pointer travelled
+          in between. Rejected at Scored on the server at this family&rsquo;s <em>calibrated</em>{' '}
+          cut.
         </p>
       </div>
 

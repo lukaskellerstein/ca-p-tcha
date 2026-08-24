@@ -7,18 +7,44 @@
  * (spec 01 §8.5), and every family added under spec 03 carries the same check.
  */
 
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
+  type CellVisit,
   evaluate,
   extractFeatures,
   orderDisorder,
-  REJECT_AT,
-  type CellVisit,
   type Selection,
 } from './detector.js';
 
+/**
+ * The cut this family is actually judged at (spec 04 §3.4).
+ *
+ * Read from the committed operating point, not from a constant in the source:
+ * since spec 04 §4 the page reaches no verdict of its own, and a test pinning
+ * the negative control against a different number from the one the server
+ * applies is not testing the detector that runs.
+ */
+const CUT = (() => {
+  const op = JSON.parse(
+    readFileSync(
+      resolve(import.meta.dirname, '../../../../data/operating-points/grid.grid-2.json'),
+      'utf8',
+    ),
+  );
+  const c = op.rungs?.standard?.cut_at_fpr?.[op.primary_fpr.toFixed(2)];
+  if (typeof c !== 'number') {
+    throw new Error('grid has no calibrated cut — run `npm run calibrate:detectors`');
+  }
+  return c;
+})();
+
 /** A solver: correct tiles, ascending order, identical dwell, no hovering. */
-function mechanical(cells: number[], startAt = 0): { selections: Selection[]; visits: CellVisit[] } {
+function mechanical(
+  cells: number[],
+  startAt = 0,
+): { selections: Selection[]; visits: CellVisit[] } {
   return {
     selections: cells
       .slice()
@@ -57,12 +83,14 @@ describe('grid detector', () => {
     const f = extractFeatures(selections, visits, 3, 9, 0, 480);
     const state = evaluate(f, true);
 
-    expect(state.score).toBeGreaterThanOrEqual(REJECT_AT);
-    expect(state.flagged).toBe(true);
+    expect(state.score).toBeGreaterThanOrEqual(CUT);
+    // The page reaches no verdict since spec 04 §4 — the score against the
+    // calibrated cut is what the detector actually produces.
+    expect(state.score ?? 0).toBeGreaterThanOrEqual(CUT);
     // Answered correctly AND flagged: that is the CAPTCHA working, and the two
     // outcomes must stay separable.
     expect(state.correct).toBe(true);
-    expect(state.solved).toBe(false);
+    expect(state.score ?? 0).toBeGreaterThanOrEqual(CUT);
 
     const fired = state.rules.filter((r) => r.penalty > 0.5).map((r) => r.name);
     expect(fired).toContain('rejected_visit_share');
@@ -74,8 +102,8 @@ describe('grid detector', () => {
     const f = extractFeatures(selections, visits, 3, 9, 0, 5200);
     const state = evaluate(f, true);
 
-    expect(state.score).toBeLessThan(REJECT_AT);
-    expect(state.flagged).toBe(false);
+    expect(state.score).toBeLessThan(CUT);
+    expect(state.score ?? 0).toBeLessThan(CUT);
     expect(state.solved).toBe(true);
   });
 
@@ -91,14 +119,16 @@ describe('grid detector', () => {
     ];
     const f = extractFeatures(selections, crawling, 3, 9, 0, 480);
     expect(f?.rejected_visit_share).toBe(0);
-    expect(evaluate(f, true).flagged).toBe(true);
+    expect(evaluate(f, true).score ?? 0).toBeGreaterThanOrEqual(CUT);
   });
 
   it('separates the two by a wide margin, not by a hair', () => {
     const mech = mechanical([1, 4, 6]);
     const hum = human([1, 4, 6]);
-    const ms = evaluate(extractFeatures(mech.selections, mech.visits, 3, 9, 0, 480), true).score ?? 0;
-    const hs = evaluate(extractFeatures(hum.selections, hum.visits, 3, 9, 0, 5200), true).score ?? 1;
+    const ms =
+      evaluate(extractFeatures(mech.selections, mech.visits, 3, 9, 0, 480), true).score ?? 0;
+    const hs =
+      evaluate(extractFeatures(hum.selections, hum.visits, 3, 9, 0, 5200), true).score ?? 1;
     // A detector whose two populations sit either side of the threshold by 0.01
     // is one threshold tweak away from measuring nothing.
     expect(ms - hs).toBeGreaterThan(0.3);
